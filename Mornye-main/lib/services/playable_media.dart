@@ -292,9 +292,9 @@ PlayableMedia playableFromQobuzTrack(Track track) {
     duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
     explicit: track.isExplicit,
     genre: track.genre,
-    displayMetadata: track.isrc.trim().isEmpty
-        ? const {}
-        : {'isrc': track.isrc.trim()},
+    displayMetadata: track.isrc?.trim().isNotEmpty == true
+        ? {'isrc': track.isrc!.trim()}
+        : const {},
   );
 }
 
