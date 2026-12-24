@@ -75,6 +75,46 @@ pub fn probe_quality(
     Err("unsupported file format (not FLAC or M4A)".into())
 }
 
+/// Probe audio quality from a bounded prefix when the total remote size is
+/// known. FLAC/M4A use the regular probe; MP3 and ADTS use the total size to
+/// estimate duration without reading the full media body.
+pub fn probe_quality_with_size(
+    file: &mut (impl Read + Seek),
+    size: i64,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<AudioQuality, String> {
+    let primary_error = match probe_quality(file, check) {
+        Ok(quality)
+            if quality.duration > 0
+                && quality.sample_rate > 0
+                && quality.total_samples > 0 =>
+        {
+            return Ok(quality);
+        }
+        Ok(_) => "audio duration is unavailable".to_owned(),
+        Err(error) => error,
+    };
+
+    if size <= 0 {
+        return Err(primary_error);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+    if let Ok(quality) = mp3_quality(file, size) {
+        if quality.duration > 0 && quality.sample_rate > 0 {
+            return Ok(quality);
+        }
+    }
+
+    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+    if let Ok(quality) = adts_quality(file, size) {
+        if quality.duration > 0 && quality.sample_rate > 0 {
+            return Ok(quality);
+        }
+    }
+
+    Err(primary_error)
+}
+
 /// MP4-family descriptor paths may lack an ftyp box, as in Go's GetM4AQuality.
 pub fn probe_mp4_quality(
     file: &mut (impl Read + Seek),

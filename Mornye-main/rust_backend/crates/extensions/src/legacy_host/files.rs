@@ -70,6 +70,25 @@ fn probe_stream_quality(
             response.response.status
         ));
     }
+    let header = |name: &str| {
+        response
+            .response
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, values)| values.first())
+            .map(String::as_str)
+    };
+    let total_size = if response.response.status == 206 {
+        header("content-range")
+            .and_then(|value| value.rsplit('/').next())
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+    } else {
+        header("content-length")
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
 
     // Only read a bounded prefix. HttpStream drops the remaining response body
     // when it leaves scope, so a server ignoring Range cannot download a track.
@@ -87,9 +106,10 @@ fn probe_stream_quality(
     drop(response);
 
     let mut cursor = Cursor::new(bytes);
-    let mut quality = mornye_core::media::probe_quality(&mut cursor, check)?;
+    let mut quality =
+        mornye_core::media::probe_quality_with_size(&mut cursor, total_size, check)?;
     quality.bitrate = 0;
-    if quality.duration <= 0 || quality.sample_rate <= 0 || quality.total_samples <= 0 {
+    if quality.duration <= 0 || quality.sample_rate <= 0 {
         return Err("remote audio duration could not be verified".to_owned());
     }
     Ok(quality)
