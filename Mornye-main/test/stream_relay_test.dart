@@ -350,10 +350,9 @@ void main() {
         range = request.headers.value('range');
         out
           ..statusCode = 206
-          ..headers
-            ..set('content-type', 'audio/flac')
-            ..set('accept-ranges', 'bytes')
-            ..set('content-range', 'bytes 10-19/100')
+          ..headers.set('content-type', 'audio/flac')
+          ..headers.set('accept-ranges', 'bytes')
+          ..headers.set('content-range', 'bytes 10-19/100')
           ..contentLength = 10;
         if (request.method != 'HEAD') out.add(data.sublist(10, 20));
       });
