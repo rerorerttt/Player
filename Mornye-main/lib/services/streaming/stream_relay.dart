@@ -66,9 +66,13 @@ class StreamRelay {
 
   /// Starts a file session that passes ranges through to [url], so an
   /// engine can seek in a remote file it cannot open itself.
-  Future<Uri> openFile(String mediaId, Uri url) async {
+  Future<Uri> openFile(
+    String mediaId,
+    Uri url, {
+    Map<String, String> headers = const {},
+  }) async {
     await close(mediaId);
-    final session = _FileSession(mediaId, _token(), url);
+    final session = _FileSession(mediaId, _token(), url, headers);
     _add(session);
     return _local(session, 'file.${_extensionOf(url) ?? 'audio'}');
   }
@@ -355,7 +359,12 @@ class StreamRelay {
     final pipe = _attach(session);
     Socket? engine;
     try {
-      final headers = {'Accept-Encoding': 'identity'};
+      final headers = <String, String>{
+        ...session.headers,
+        'Accept-Encoding': 'identity',
+      };
+      // The player controls byte ranges; extension headers authenticate the
+      // upstream request but must never override a seek requested by mpv.
       for (final name in const [HttpHeaders.rangeHeader, 'if-range']) {
         final value = request.headers.value(name);
         if (value != null) headers[name] = value;
@@ -573,9 +582,11 @@ class _LiveSession extends _Session {
 }
 
 class _FileSession extends _Session {
-  _FileSession(super.mediaId, super.token, this.url);
+  _FileSession(super.mediaId, super.token, this.url, Map<String, String> headers)
+    : headers = Map.unmodifiable(headers);
 
   final Uri url;
+  final Map<String, String> headers;
 }
 
 class _HlsSession extends _Session {

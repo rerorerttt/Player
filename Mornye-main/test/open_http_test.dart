@@ -268,6 +268,34 @@ void main() {
     ]);
   });
 
+  test('does not forward credentials across a port redirect', () async {
+    String? redirectedRequest;
+    final destination = await raw((socket, request) async {
+      redirectedRequest = request;
+      socket.add(latin1.encode('HTTP/1.1 204 No Content\\r\\nContent-Length: 0\\r\\n\\r\\n'));
+      await socket.close();
+    });
+    final source = await serve((request) {
+      request.response
+        ..statusCode = 302
+        ..headers.set('location', 'http://127.0.0.1:${destination.port}/target');
+    });
+    final response = await OpenHttp().get(
+      local(source.port, '/start'),
+      headers: const {
+        'Authorization': 'Bearer secret',
+        'Cookie': 'session=secret',
+        'Proxy-Authorization': 'Basic secret',
+        'X-Trace': 'keep',
+      },
+    );
+    expect(response.statusCode, 204);
+    final request = await redirectedRequest!.toString();
+    expect(request.toLowerCase(), isNot(contains('authorization:')));
+    expect(request.toLowerCase(), isNot(contains('cookie:')));
+    expect(request.toLowerCase(), contains('x-trace: keep'));
+  });
+
   test('gives up past the redirect limit', () async {
     var requests = 0;
     final server = await serve((request) {

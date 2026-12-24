@@ -300,10 +300,17 @@ class OpenHttp {
         );
       }
       if (response.statusCode == 303 && verb != 'HEAD') verb = 'GET';
-      if (next.host != current.host) {
+      final sameOrigin =
+          next.scheme == current.scheme &&
+          next.host.toLowerCase() == current.host.toLowerCase() &&
+          next.port == current.port;
+      if (!sameOrigin) {
+        // Credentials belong to the origin that received them. A redirect
+        // to another host, port or scheme must not leak them.
+        const sensitive = {'authorization', 'cookie', 'proxy-authorization'};
         sent = {
           for (final entry in sent.entries)
-            if (entry.key.toLowerCase() != 'authorization')
+            if (!sensitive.contains(entry.key.toLowerCase()))
               entry.key: entry.value,
         };
       }

@@ -342,6 +342,33 @@ void main() {
       expect(await take(response, 100), data.sublist(10, 20));
     });
 
+    test('forwards extension headers while preserving player ranges', () async {
+      String? userAgent;
+      String? range;
+      final server = await serve((request, out) {
+        userAgent = request.headers.value('user-agent');
+        range = request.headers.value('range');
+        out
+          ..statusCode = 206
+          ..headers
+            ..set('content-type', 'audio/flac')
+            ..set('accept-ranges', 'bytes')
+            ..set('content-range', 'bytes 10-19/100')
+          ..contentLength = 10;
+        if (request.method != 'HEAD') out.add(data.sublist(10, 20));
+      });
+      final url = await relay.openFile(
+        'qobuz:track:1',
+        local(server.port, '/track.flac'),
+        headers: const {'User-Agent': 'Mornye-Qobuz-Stream/1'},
+      );
+      final response = await fetch(url, headers: {'range': 'bytes=10-19'});
+      expect(response.statusCode, 206);
+      expect(userAgent, 'Mornye-Qobuz-Stream/1');
+      expect(range, 'bytes=10-19');
+      expect(await take(response, 100), data.sublist(10, 20));
+    });
+
     test('closes the upstream when the engine drops a range', () async {
       final upstreamGone = Completer<void>();
       final server = await raw((socket, request, index, gone) async {
