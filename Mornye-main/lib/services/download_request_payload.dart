@@ -203,7 +203,7 @@ class DownloadRequestPayload {
       'lyrics_mode': lyricsMode,
       'use_extensions': useExtensions,
       'use_fallback': useFallback,
-      'stream_only': streamOnly,
+      if (streamOnly) 'stream_only': true,
       if (durationRetryExclude.isNotEmpty)
         'duration_retry_exclude': durationRetryExclude,
       'storage_mode': storageMode,
