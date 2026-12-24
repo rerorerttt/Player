@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:mornye/services/download_request_payload.dart';
+import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/music_player_runtime.dart';
 import 'package:mornye/services/playable_media.dart';
@@ -104,6 +106,9 @@ class RelayStreamGateway implements StreamGateway {
   /// the engine gets the address as it is (through the relay for http).
   @override
   Future<String> open(PlayableMedia media) async {
+    if (media.source.startsWith('$qobuzStreamScheme:')) {
+      return _openQobuzStream(media);
+    }
     final url = _webUrl(media.source);
     if (url == null) return media.source;
     switch (media.kind) {
@@ -127,6 +132,73 @@ class RelayStreamGateway implements StreamGateway {
       case MediaKind.song || MediaKind.book:
         return media.source;
     }
+  }
+
+  Future<String> _openQobuzStream(PlayableMedia media) async {
+    final raw = media.source.substring(qobuzStreamScheme.length + 1);
+    final slash = raw.indexOf('/');
+    if (slash <= 0 || slash == raw.length - 1) {
+      throw const FormatException('Invalid Qobuz stream reference');
+    }
+    final extensionId = Uri.decodeComponent(raw.substring(0, slash));
+    final trackId = Uri.decodeComponent(raw.substring(slash + 1));
+    if (extensionId != 'qobuz-web' || trackId.trim().isEmpty) {
+      throw const FormatException('Unsupported Qobuz stream reference');
+    }
+
+    final response = await PlatformBridge.downloadByStrategy(
+      payload: DownloadRequestPayload(
+        service: extensionId,
+        downloadProvider: extensionId,
+        providerTrackId: trackId,
+        trackName: media.title,
+        artistName: media.artist,
+        albumName: media.album,
+        albumArtist: media.albumArtist ?? media.artist,
+        coverUrl: media.artUri ?? '',
+        trackNumber: media.trackNumber ?? 0,
+        discNumber: media.discNumber ?? 0,
+        durationMs: media.duration?.inMilliseconds ?? 0,
+        source: extensionId,
+        qobuzId: trackId,
+        filenameFormat: '{artist} - {title}',
+        outputDir: '',
+        outputExt: '.flac',
+        quality: 'HI_RES_LOSSLESS',
+        embedMetadata: false,
+        embedLyrics: false,
+        useExtensions: true,
+        useFallback: false,
+        streamOnly: true,
+      ),
+      useExtensions: true,
+      useFallback: false,
+    );
+    if (response['success'] != true) {
+      final message =
+          response['error']?.toString() ??
+          response['message']?.toString() ??
+          'Qobuz could not resolve this track';
+      throw StateError(message);
+    }
+
+    final streamUrl = response['stream_url']?.toString().trim() ?? '';
+    final uri = Uri.tryParse(streamUrl);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw StateError('Qobuz returned an invalid audio stream');
+    }
+    final rawHeaders = response['stream_headers'];
+    final headers = <String, String>{};
+    if (rawHeaders is Map) {
+      for (final entry in rawHeaders.entries) {
+        final key = entry.key.toString().trim();
+        final value = entry.value?.toString() ?? '';
+        if (key.isNotEmpty && value.isNotEmpty) headers[key] = value;
+      }
+    }
+    return (await _relay.openFile(media.id, uri, headers: headers)).toString();
   }
 
   @override

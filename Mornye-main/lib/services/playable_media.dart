@@ -266,6 +266,35 @@ String? normalizeArtUri(String cover) {
 /// A collection or catalog [track] that plays the file at [path]. A
 /// `network://` cover stays the reference, its [PlayableMedia.coverReference],
 /// while a network [path] plays; a local file shows its own cover instead.
+const qobuzStreamScheme = 'mornye-qobuz';
+
+bool isQobuzStreamTrack(Track track) =>
+    track.source?.toLowerCase() == 'qobuz-web' && track.id.trim().isNotEmpty;
+
+/// A Qobuz catalog track that will resolve its full stream only when played.
+/// The opaque source contains an extension id and track id, never a media URL.
+String qobuzStreamSource(Track track) =>
+    '$qobuzStreamScheme:qobuz-web/${Uri.encodeComponent(track.id)}';
+
+PlayableMedia playableFromQobuzTrack(Track track) {
+  final cover = track.coverUrl ?? '';
+  final source = qobuzStreamSource(track);
+  return PlayableMedia(
+    id: 'qobuz-web:${track.id}',
+    source: source,
+    title: track.name,
+    artist: track.artistName,
+    album: track.albumName,
+    albumArtist: track.albumArtist,
+    trackNumber: track.trackNumber,
+    discNumber: track.discNumber,
+    artUri: normalizeArtUri(cover),
+    duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
+    explicit: track.isExplicit,
+    genre: track.genre,
+  );
+}
+
 PlayableMedia playableFromTrack(Track track, String path) {
   final cover = track.coverUrl ?? '';
   return PlayableMedia(

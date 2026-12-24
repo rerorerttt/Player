@@ -12,6 +12,7 @@ import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/history_database.dart';
 import 'package:mornye/services/download_file_recovery.dart';
 import 'package:mornye/services/music_player_service.dart';
+import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/services/track_file_resolver.dart';
 import 'package:mornye/utils/file_access.dart';
 import 'package:mornye/utils/logger.dart';
@@ -300,11 +301,16 @@ class PlaybackController extends Notifier<PlaybackState> {
       for (var index = 0; index < tracks.length; index++) {
         final track = tracks[index];
         final resolvedPath = resolvedPaths[index];
-        if (resolvedPath == null) continue;
+        final qobuzStream = resolvedPath == null && isQobuzStreamTrack(track);
+        if (resolvedPath == null && !qobuzStream) continue;
         // Keep the playlist's original order so Previous can reach earlier
         // tracks and reaching its end still respects the player's repeat mode.
         if (index >= safeStart) initialIndex ??= queue.length;
-        queue.add(playableFromTrack(track, resolvedPath));
+        queue.add(
+          qobuzStream
+              ? playableFromQobuzTrack(track)
+              : playableFromTrack(track, resolvedPath!),
+        );
       }
 
       if (queue.isNotEmpty) {

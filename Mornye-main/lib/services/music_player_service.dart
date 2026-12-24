@@ -208,6 +208,7 @@ bool _isHttpSource(String source) =>
 /// episode streamed from its address rather than a download.
 bool _opensThroughGateway(PlayableMedia media) =>
     media.kind.isLive ||
+    media.source.startsWith('mornye-qobuz:') ||
     (media.kind == MediaKind.episode && _isHttpSource(media.source));
 
 class MusicPlayerHandler extends BaseAudioHandler

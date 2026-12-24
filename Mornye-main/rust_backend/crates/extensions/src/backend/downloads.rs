@@ -18,6 +18,7 @@ use crate::download::native_error_response;
 use crate::manager::{ProviderAvailabilityRequest, ProviderDownloadRequest};
 use crate::manifest::ExtensionManifest;
 use cap_std::fs::OpenOptions;
+use base64::Engine;
 use mornye_core::cancellation::RequestLease;
 use mornye_core::downloads::DownloadRequest;
 use mornye_core::metadata::reenrich::text;
