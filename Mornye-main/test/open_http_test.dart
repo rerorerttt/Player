@@ -303,7 +303,8 @@ void main() {
         ..headers.set('location', 'http://example.invalid/target');
     });
     await expectLater(
-      OpenHttp().get(
+      OpenHttp().send(
+        'GET',
         local(server.port, '/start'),
         allowedHosts: const {'127.0.0.1'},
       ),
