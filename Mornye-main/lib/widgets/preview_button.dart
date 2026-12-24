@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/playback_provider.dart';
 import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
@@ -43,6 +45,12 @@ class PreviewButton extends ConsumerWidget {
       : null;
 
   Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
+    if (isQobuzStreamTrack(track)) {
+      await ref
+          .read(playbackProvider.notifier)
+          .playTrackList([track]);
+      return;
+    }
     if (!ref.read(previewPlayerProvider).isActiveUrl(track.previewUrl)) {
       onPreview?.call();
     }
@@ -112,6 +120,30 @@ class PreviewButton extends ConsumerWidget {
             : context.l10n.previewPlay,
         onPressed: () =>
             ref.read(musicPlayerControllerProvider).togglePlayPause(isPlaying),
+      );
+    }
+
+    // Qobuz has a full-track stream source, so its play control must not
+    // route through the short preview URL (or disappear when no preview exists).
+    if (isQobuzStreamTrack(track)) {
+      if (filled) {
+        return AppIconButton.filled(
+          icon: const Icon(Icons.play_arrow),
+          tooltip: context.l10n.previewPlay,
+          onPressed: () => _onPressed(context, ref),
+        );
+      }
+      return AppIconButton(
+        iconSize: size,
+        padding: EdgeInsets.zero,
+        constraints: _constraints,
+        style: _style,
+        icon: Icon(
+          Icons.play_circle_outline_rounded,
+          color: colorScheme.onSurfaceVariant,
+        ),
+        tooltip: context.l10n.previewPlay,
+        onPressed: () => _onPressed(context, ref),
       );
     }
 
