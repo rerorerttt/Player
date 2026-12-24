@@ -227,6 +227,23 @@ class TrackListTile extends ConsumerWidget {
               trackName: track.name,
               artistName: track.artistName,
             );
+    if (isQobuzStreamTrack(track) && settings.playerMode == 'internal') {
+      if (await playLocalIfAvailable(
+        context,
+        ref,
+        track,
+        queue: queue,
+        queueIndex: queueIndex,
+      )) {
+        return;
+      }
+      final items = queue ?? [track];
+      final index = queue == null ? 0 : queueIndex;
+      await ref
+          .read(playbackProvider.notifier)
+          .playTrackList(items, startIndex: index);
+      return;
+    }
     if (settings.allowQualityVariants && (isInHistory || isInLocalLibrary)) {
       onDownload(forceQualityPicker: true);
       return;
@@ -238,14 +255,6 @@ class TrackListTile extends ConsumerWidget {
       queue: queue,
       queueIndex: queueIndex,
     )) {
-      return;
-    }
-    if (isQobuzStreamTrack(track) && settings.playerMode == 'internal') {
-      final items = queue ?? [track];
-      final index = queue == null ? 0 : queueIndex;
-      await ref
-          .read(playbackProvider.notifier)
-          .playTrackList(items, startIndex: index);
       return;
     }
     onDownload();
