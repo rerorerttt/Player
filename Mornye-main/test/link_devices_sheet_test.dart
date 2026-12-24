@@ -1,0 +1,1263 @@
+import 'package:audio_service/audio_service.dart' show MediaItem;
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mornye/l10n/app_localizations.dart';
+import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/services/link/features/link_connect_devices.dart';
+import 'package:mornye/services/link/features/link_handoff.dart';
+import 'package:mornye/services/link/features/link_phone_features.dart';
+import 'package:mornye/services/link/features/link_phone_player.dart';
+import 'package:mornye/services/link/features/link_remote_playback.dart';
+import 'package:mornye/services/link/features/link_track_resolver.dart';
+import 'package:mornye/services/link/link_client_api.dart';
+import 'package:mornye/services/link/link_protocol.dart';
+import 'package:mornye/services/link/together/link_together_controller.dart';
+import 'package:mornye/services/remote_playback.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/widgets/app_progress_indicator.dart';
+import 'package:mornye/widgets/app_slider.dart';
+import 'package:mornye/widgets/beta_badge.dart';
+import 'package:mornye/widgets/link/link_devices_sheet.dart';
+import 'package:mornye/widgets/mornye_chrome.dart';
+import 'package:mornye/widgets/settings_group.dart';
+
+import 'support/link_fakes.dart';
+import 'support/tooltip_finder.dart';
+
+class _LocalItem extends LocalMediaItemNotifier {
+  _LocalItem(this.item);
+
+  final MediaItem? item;
+
+  @override
+  Stream<MediaItem?> build() => Stream.value(item);
+}
+
+class _PlaysOnDesktop extends LinkPlaysOnDesktop {
+  _PlaysOnDesktop(this.initial);
+
+  final bool initial;
+
+  @override
+  bool build() => initial;
+}
+
+/// Play together without the players: records what the sheet asks for.
+class _Together extends LinkPlayTogether {
+  _Together({
+    this.initial = const LinkTogetherState(),
+    this.outcome = LinkTogetherStart.started,
+  });
+
+  final LinkTogetherState initial;
+  final LinkTogetherStart outcome;
+  final calls = <String>[];
+
+  @override
+  LinkTogetherState build() => initial;
+
+  @override
+  Future<LinkTogetherStart> start() async {
+    calls.add('start');
+    if (outcome == LinkTogetherStart.started) {
+      state = state.copyWith(phase: LinkTogetherPhase.active);
+    }
+    return outcome;
+  }
+
+  @override
+  Future<void> stop({required bool onPhone}) async {
+    calls.add(onPhone ? 'stop on phone' : 'stop on desktop');
+    state = state.copyWith(phase: LinkTogetherPhase.idle);
+  }
+
+  @override
+  Future<void> setShift(int shiftMs) async {
+    calls.add('shift $shiftMs');
+    state = state.copyWith(shiftMs: shiftMs);
+  }
+}
+
+const _active = LinkTogetherState(phase: LinkTogetherPhase.active);
+
+/// A `connect.devices` list held as given, without asking the host.
+class _Devices extends LinkConnectDevices {
+  _Devices(this.initial);
+
+  final LinkConnectDevicesState initial;
+
+  @override
+  LinkConnectDevicesState build() => initial;
+}
+
+const _listedDevices = LinkConnectDevicesState(
+  enabled: true,
+  activeId: 'window-1',
+  transferringTo: 'cast-1',
+  devices: [
+    LinkConnectDevice(
+      id: 'phone-1',
+      name: 'Phone',
+      kind: 'phone',
+      canPlay: true,
+      active: false,
+      self: true,
+    ),
+    LinkConnectDevice(
+      id: 'window-1',
+      name: 'Studio PC',
+      kind: 'window',
+      canPlay: true,
+      active: true,
+      self: false,
+    ),
+    LinkConnectDevice(
+      id: 'cast-1',
+      name: '',
+      kind: 'cast',
+      canPlay: true,
+      active: false,
+      self: false,
+    ),
+    LinkConnectDevice(
+      id: 'future-1',
+      name: '',
+      kind: 'future-kind',
+      canPlay: true,
+      active: false,
+      self: false,
+    ),
+    LinkConnectDevice(
+      id: 'speaker-1',
+      name: 'Desk Speaker',
+      kind: 'server',
+      canPlay: false,
+      active: false,
+      self: false,
+    ),
+  ],
+);
+
+/// The desktop as the player screens see it; only its name and the song
+/// on its way there are read.
+class _Remote implements RemotePlayback {
+  _Remote([this.transfer]);
+
+  final RemoteTransfer? transfer;
+
+  @override
+  String get name => 'Studio PC';
+
+  @override
+  Stream<RemoteTransfer?> get transfers => Stream.value(transfer);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Map<String, dynamic> _desktopState() => LinkPlayerState(
+  track: const TrackRef(title: 'Desk Song', artist: 'Desk Artist'),
+  playing: true,
+  positionMs: 30000,
+  durationMs: 180000,
+  updatedMs: 1,
+  queue: const [TrackRef(title: 'Desk Song', artist: 'Desk Artist')],
+  index: 0,
+  volume: 0.5,
+).toJson();
+
+Map<String, dynamic> _downloads() => {
+  'items': [
+    {
+      'id': 'd1',
+      'title': 'Fetching',
+      'artist': 'Artist',
+      'status': 'downloading',
+      'progress': 0.4,
+    },
+    {'id': 'd2', 'title': 'Fetched', 'artist': 'Artist', 'status': 'completed'},
+    {'id': 'd3', 'title': 'Broken', 'artist': 'Artist', 'status': 'failed'},
+  ],
+};
+
+void main() {
+  // Device controls use a SAF source, avoiding filesystem I/O in widget tests.
+  final phoneItem = linkMediaItem(
+    linkLocalMedia('a', title: 'Phone Song'),
+  ).copyWith(extras: const {'source': 'content://audio/document/a.flac'});
+
+  Widget host({
+    required ThemeData theme,
+    LinkClientApi? client,
+    MediaItem? item,
+    bool phonePlaying = false,
+    bool onDesktop = false,
+    RemotePlayback? remote,
+    Widget? child,
+    _Together? together,
+    LinkConnectDevicesState? devices,
+  }) {
+    final player = FakePhonePlayer(
+      LinkPhoneSnapshot(
+        queue: [?item],
+        index: item == null ? -1 : 0,
+        playing: phonePlaying,
+      ),
+    );
+    final lookup = FakeLibraryLookup();
+    return ProviderScope(
+      overrides: [
+        linkPhoneClientProvider.overrideWithValue(client),
+        localMediaItemProvider.overrideWith(() => _LocalItem(item)),
+        playbackPlayingProvider.overrideWithValue(phonePlaying),
+        linkPlaysOnDesktopProvider.overrideWith(
+          () => _PlaysOnDesktop(onDesktop),
+        ),
+        activeRemotePlaybackProvider.overrideWithValue(remote),
+        linkPlayTogetherProvider.overrideWith(() => together ?? _Together()),
+        if (devices != null)
+          linkConnectDevicesProvider.overrideWith(() => _Devices(devices)),
+        linkHandoffProvider.overrideWithValue(
+          client == null
+              ? null
+              : LinkHandoff(
+                  client: client,
+                  player: player,
+                  refs: LinkTrackRefCache(lookup: lookup),
+                  resolver: LinkTrackResolver(lookup: lookup),
+                ),
+        ),
+      ],
+      child: MaterialApp(
+        theme: theme,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body:
+              child ??
+              Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showLinkDevicesSheet(context),
+                  child: const Text('Open'),
+                ),
+              ),
+        ),
+      ),
+    );
+  }
+
+  FakeLinkClient desktop({bool desktopPlays = true}) => FakeLinkClient(
+    onGet: (op, query) => switch (op) {
+      LinkOps.state => desktopPlays ? _desktopState() : <String, dynamic>{},
+      LinkOps.downloads => _downloads(),
+      LinkOps.handoffCurrent => _desktopState(),
+      _ => null,
+    },
+    onPost: (op, body) => {'resolved': 1, 'missing': <int>[]},
+  );
+
+  Future<void> open(WidgetTester tester) async {
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  SettingsItem row(WidgetTester tester, String key) =>
+      tester.widget<SettingsItem>(find.byKey(ValueKey(key)));
+
+  bool playsOnDesktop(WidgetTester tester) => ProviderScope.containerOf(
+    tester.element(find.byType(Scaffold).first),
+  ).read(linkPlaysOnDesktopProvider);
+
+  for (final style in ['material', 'mornye']) {
+    final theme = style == 'mornye'
+        ? MornyeTheme.build(Brightness.light)
+        : AppTheme.light();
+
+    group('$style Devices sheet', () {
+      testWidgets('lists this phone, the desktop and its downloads', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(theme: theme, client: desktop(), item: phoneItem),
+        );
+        await open(tester);
+
+        expect(find.text('This phone'), findsOneWidget);
+        expect(find.text('Studio PC'), findsOneWidget);
+        expect(find.text('Connected'), findsOneWidget);
+        // This phone plays, so it is checked and does nothing on a tap.
+        expect(row(tester, 'link-device-phone').selected, isTrue);
+        expect(row(tester, 'link-device-phone').onTap, isNull);
+        expect(row(tester, 'link-device-desktop').selected, isFalse);
+        expect(row(tester, 'link-device-desktop').onTap, isNotNull);
+        // The desktop's own player now lives in Now Playing.
+        expect(find.text('Desk Song'), findsNothing);
+
+        await tester.scrollUntilVisible(
+          find.text('Broken'),
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('Downloads on Studio PC'), findsOneWidget);
+        expect(find.text('Artist · Downloading 40%'), findsOneWidget);
+        expect(find.text('Artist · Done'), findsOneWidget);
+        expect(find.text('Artist · Failed'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+        'connect.devices highlights the phone and hands off locally',
+        (tester) async {
+          final client = FakeLinkClient(
+            server: linkTestServer.copyWith(
+              features: const [LinkHostFeatures.connectDevices],
+            ),
+            onGet: (op, _) => switch (op) {
+              LinkOps.devices => {
+                'activeId': 'phone-1',
+                'targetId': 'cast-1',
+                'devices': [
+                  {
+                    'id': 'phone-1',
+                    'name': 'Phone',
+                    'kind': 'phone',
+                    'canPlay': true,
+                    'active': true,
+                    'self': true,
+                  },
+                  {
+                    'id': 'cast-1',
+                    'name': 'Living Room',
+                    'kind': 'cast',
+                    'canPlay': true,
+                    'active': false,
+                    'self': false,
+                  },
+                  {
+                    'id': 'future-1',
+                    'name': 'Future Device',
+                    'kind': 'future-kind',
+                    'canPlay': true,
+                    'active': false,
+                    'self': false,
+                  },
+                ],
+              },
+              LinkOps.state => _desktopState(),
+              LinkOps.downloads => _downloads(),
+              _ => null,
+            },
+            onPost: (op, body) => op == LinkOps.transfer
+                ? {
+                    'activeId': 'cast-1',
+                    'targetId': 'cast-1',
+                    'devices': const <Object?>[],
+                  }
+                : {'resolved': 1, 'missing': <int>[]},
+          );
+          await tester.pumpWidget(
+            host(
+              theme: theme,
+              client: client,
+              item: phoneItem,
+              phonePlaying: true,
+            ),
+          );
+          await open(tester);
+
+          expect(find.text('This phone'), findsOneWidget);
+          expect(find.text('Living Room'), findsOneWidget);
+          expect(find.text('Future Device'), findsOneWidget);
+          final phone = tester.widget<SettingsItem>(
+            find.byKey(const ValueKey('link-connect-device-phone-1')),
+          );
+          final cast = tester.widget<SettingsItem>(
+            find.byKey(const ValueKey('link-connect-device-cast-1')),
+          );
+          expect(phone.selected, isTrue);
+          expect(phone.onTap, isNull);
+          expect(cast.onTap, isNotNull);
+          final future = tester.widget<SettingsItem>(
+            find.byKey(const ValueKey('link-connect-device-future-1')),
+          );
+          expect(future.icon, Icons.devices_other);
+
+          await tester.tap(
+            find.byKey(const ValueKey('link-connect-device-cast-1')),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(client.posts.single.op, LinkOps.handoffPlay);
+          expect(client.posts.single.body['target'], 'cast-1');
+          expect(client.posts.single.body['queue'], isNotEmpty);
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'connect.devices: This phone takes over the active device, not the default',
+        (tester) async {
+          final queries = <Map<String, String>>[];
+          final client = FakeLinkClient(
+            server: linkTestServer.copyWith(
+              features: const [LinkHostFeatures.connectDevices],
+            ),
+            onGet: (op, query) {
+              if (op == LinkOps.handoffCurrent) queries.add(query);
+              return switch (op) {
+                LinkOps.devices => {
+                  'activeId': 'cast-1',
+                  'targetId': 'window-1',
+                  'devices': [
+                    {
+                      'id': 'phone-1',
+                      'name': 'Phone',
+                      'kind': 'phone',
+                      'canPlay': true,
+                      'self': true,
+                    },
+                    {
+                      'id': 'window-1',
+                      'name': 'Studio PC',
+                      'kind': 'window',
+                      'canPlay': true,
+                    },
+                    {
+                      'id': 'cast-1',
+                      'name': 'Living Room',
+                      'kind': 'cast',
+                      'canPlay': true,
+                      'active': true,
+                    },
+                  ],
+                },
+                LinkOps.state => _desktopState(),
+                LinkOps.downloads => _downloads(),
+                LinkOps.handoffCurrent => _desktopState(),
+                _ => null,
+              };
+            },
+            onPost: (op, body) => {'resolved': 1, 'missing': <int>[]},
+          );
+          await tester.pumpWidget(host(theme: theme, client: client));
+          await open(tester);
+
+          await tester.tap(
+            find.byKey(const ValueKey('link-connect-device-phone-1')),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(queries, [
+            {'target': 'cast-1'},
+          ]);
+          for (final post in client.posts.where(
+            (post) => post.op == LinkOps.command,
+          )) {
+            expect(post.body['target'], 'cast-1');
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'connect.devices keeps the phone and computer rows until devices load',
+        (tester) async {
+          final client = FakeLinkClient(
+            server: linkTestServer.copyWith(
+              features: const [LinkHostFeatures.connectDevices],
+            ),
+            onGet: (op, _) => switch (op) {
+              LinkOps.devices => throw const LinkException(
+                'unavailable',
+                'offline',
+              ),
+              LinkOps.state => _desktopState(),
+              LinkOps.downloads => _downloads(),
+              _ => null,
+            },
+            onPost: (op, body) => {'resolved': 1, 'missing': <int>[]},
+          );
+          await tester.pumpWidget(
+            host(
+              theme: theme,
+              client: client,
+              item: phoneItem,
+              phonePlaying: true,
+            ),
+          );
+          await open(tester);
+
+          expect(
+            find.byKey(const ValueKey('link-device-phone')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('link-device-desktop')),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'connect.devices with nothing active hands the phone queue off',
+        (tester) async {
+          final client = FakeLinkClient(
+            server: linkTestServer.copyWith(
+              features: const [LinkHostFeatures.connectDevices],
+            ),
+            onGet: (op, _) => switch (op) {
+              LinkOps.devices => {
+                'activeId': null,
+                'targetId': 'cast-1',
+                'devices': [
+                  {
+                    'id': 'phone-1',
+                    'name': 'Phone',
+                    'kind': 'phone',
+                    'canPlay': true,
+                    'active': false,
+                    'self': true,
+                  },
+                  {
+                    'id': 'cast-1',
+                    'name': 'Living Room',
+                    'kind': 'cast',
+                    'canPlay': true,
+                    'active': false,
+                    'self': false,
+                  },
+                ],
+              },
+              LinkOps.state => _desktopState(),
+              LinkOps.downloads => _downloads(),
+              _ => null,
+            },
+            onPost: (op, body) => op == LinkOps.handoffPlay
+                ? {'resolved': 1, 'missing': <int>[]}
+                : null,
+          );
+          await tester.pumpWidget(
+            host(
+              theme: theme,
+              client: client,
+              item: phoneItem,
+              phonePlaying: true,
+            ),
+          );
+          await open(tester);
+          await tester.tap(
+            find.byKey(const ValueKey('link-connect-device-cast-1')),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(client.posts.single.op, LinkOps.handoffPlay);
+          expect(client.posts.single.body['target'], 'cast-1');
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'connect.devices ends Play together before handing off to another device',
+        (tester) async {
+          final together = _Together(initial: _active);
+          final client = FakeLinkClient(
+            server: linkTestServer.copyWith(
+              features: const [LinkHostFeatures.connectDevices],
+            ),
+            onGet: (op, _) => switch (op) {
+              LinkOps.devices => {
+                'activeId': 'phone-1',
+                'targetId': 'cast-1',
+                'devices': [
+                  {
+                    'id': 'phone-1',
+                    'name': 'Phone',
+                    'kind': 'phone',
+                    'canPlay': true,
+                    'active': true,
+                    'self': true,
+                  },
+                  {
+                    'id': 'cast-1',
+                    'name': 'Living Room',
+                    'kind': 'cast',
+                    'canPlay': true,
+                    'active': false,
+                    'self': false,
+                  },
+                ],
+              },
+              LinkOps.state => _desktopState(),
+              LinkOps.downloads => _downloads(),
+              _ => null,
+            },
+            onPost: (op, body) => op == LinkOps.handoffPlay
+                ? {'resolved': 1, 'missing': <int>[]}
+                : null,
+          );
+          await tester.pumpWidget(
+            host(
+              theme: theme,
+              client: client,
+              item: phoneItem,
+              phonePlaying: true,
+              together: together,
+            ),
+          );
+          await open(tester);
+          await tester.tap(
+            find.byKey(const ValueKey('link-connect-device-cast-1')),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          expect(together.calls, ['stop on desktop']);
+          expect(client.posts.single.op, LinkOps.handoffPlay);
+          expect(client.posts.single.body['target'], 'cast-1');
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets(
+        'connect.devices rows: kind lines, a dimmed device, one spinner',
+        (tester) async {
+          await tester.pumpWidget(
+            host(theme: theme, client: desktop(), devices: _listedDevices),
+          );
+          await open(tester);
+
+          Finder spinnerIn(String id) => find.descendant(
+            of: find.byKey(ValueKey('link-connect-device-$id')),
+            matching: find.byType(AppProgressIndicator),
+          );
+          // Only the device playback moves to spins.
+          expect(spinnerIn('cast-1'), findsOneWidget);
+          for (final id in ['phone-1', 'window-1', 'future-1', 'speaker-1']) {
+            expect(spinnerIn(id), findsNothing);
+          }
+          expect(row(tester, 'link-connect-device-window-1').selected, isTrue);
+
+          // A device without a name takes its kind, else a plain label.
+          expect(
+            row(tester, 'link-connect-device-cast-1').title,
+            'Cast device',
+          );
+          expect(row(tester, 'link-connect-device-cast-1').subtitle, isNull);
+          expect(
+            row(tester, 'link-connect-device-future-1').title,
+            'Unnamed device',
+          );
+          expect(
+            row(tester, 'link-connect-device-window-1').subtitle,
+            'Computer',
+          );
+          expect(
+            row(tester, 'link-connect-device-phone-1').title,
+            'This phone',
+          );
+          expect(row(tester, 'link-connect-device-phone-1').subtitle, isNull);
+
+          final speaker = row(tester, 'link-connect-device-speaker-1');
+          expect(speaker.onTap, isNull);
+          expect(speaker.subtitle, "Can't play right now");
+          expect(speaker.icon, Icons.speaker);
+          expect(
+            tester
+                .widget<SettingsDimmed>(
+                  find.ancestor(
+                    of: find.byKey(
+                      const ValueKey('link-connect-device-speaker-1'),
+                    ),
+                    matching: find.byType(SettingsDimmed),
+                  ),
+                )
+                .enabled,
+            isFalse,
+          );
+          // Pick-one rows draw no page arrow.
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('link-connect-device-phone-1')),
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is AppIcon &&
+                    (widget.icon == Icons.chevron_right ||
+                        widget.icon == CupertinoIcons.forward),
+              ),
+            ),
+            findsNothing,
+          );
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      testWidgets('connect.devices names the listed device that plays', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            onDesktop: true,
+            remote: _Remote(),
+            devices: _listedDevices.copyWith(activeId: 'speaker-1'),
+            child: const LinkPlayingOnLabel(),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Playing on Desk Speaker'), findsOneWidget);
+        expect(find.text('Playing on Studio PC'), findsNothing);
+      });
+
+      testWidgets('connect.devices says which device a failed move was for', (
+        tester,
+      ) async {
+        final client = FakeLinkClient(
+          server: linkTestServer.copyWith(
+            features: const [LinkHostFeatures.connectDevices],
+          ),
+          onGet: (op, _) => switch (op) {
+            LinkOps.devices => {
+              'activeId': 'window-1',
+              'devices': [
+                {
+                  'id': 'phone-1',
+                  'name': 'Phone',
+                  'kind': 'phone',
+                  'canPlay': true,
+                  'self': true,
+                },
+                {
+                  'id': 'window-1',
+                  'name': 'Studio PC',
+                  'kind': 'window',
+                  'canPlay': true,
+                  'active': true,
+                },
+                {
+                  'id': 'cast-1',
+                  'name': 'Living Room',
+                  'kind': 'cast',
+                  'canPlay': true,
+                },
+              ],
+            },
+            LinkOps.state => _desktopState(),
+            LinkOps.downloads => _downloads(),
+            _ => null,
+          },
+          onPost: (op, body) => op == LinkOps.transfer
+              ? const LinkException('unavailable', 'offline')
+              : null,
+        );
+        await tester.pumpWidget(host(theme: theme, client: client));
+        await open(tester);
+        await tester.tap(
+          find.byKey(const ValueKey('link-connect-device-cast-1')),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(client.posts.single.op, LinkOps.transfer);
+        expect(
+          find.text("Couldn't move playback to Living Room."),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('choosing the desktop moves what the phone plays there', (
+        tester,
+      ) async {
+        final client = desktop();
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: client,
+            item: phoneItem,
+            phonePlaying: true,
+          ),
+        );
+        await open(tester);
+        await tester.tap(find.text('Studio PC'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(client.posts.single.op, LinkOps.handoffPlay);
+        expect(playsOnDesktop(tester), isTrue);
+        await tester.pump(const Duration(seconds: 5));
+      });
+
+      testWidgets('choosing the desktop from a paused phone only switches', (
+        tester,
+      ) async {
+        final client = desktop();
+        await tester.pumpWidget(
+          host(theme: theme, client: client, item: phoneItem),
+        );
+        await open(tester);
+        await tester.tap(find.text('Studio PC'));
+        await tester.pump();
+
+        expect(client.posts, isEmpty);
+        expect(playsOnDesktop(tester), isTrue);
+      });
+
+      testWidgets('the desktop that plays is checked and not chosen again', (
+        tester,
+      ) async {
+        final client = desktop();
+        await tester.pumpWidget(
+          host(theme: theme, client: client, item: phoneItem, onDesktop: true),
+        );
+        await open(tester);
+
+        expect(row(tester, 'link-device-desktop').selected, isTrue);
+        expect(row(tester, 'link-device-desktop').onTap, isNull);
+        await tester.tap(find.text('Studio PC'), warnIfMissed: false);
+        await tester.pump();
+        expect(client.posts, isEmpty);
+        expect(find.byType(LinkDevicesSheet), findsOneWidget);
+      });
+
+      testWidgets('choosing this phone takes over what the desktop plays', (
+        tester,
+      ) async {
+        final client = desktop();
+        await tester.pumpWidget(
+          host(theme: theme, client: client, item: phoneItem, onDesktop: true),
+        );
+        await open(tester);
+        await tester.tap(find.text('This phone'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(client.gets, contains(LinkOps.handoffCurrent));
+        await tester.pump(const Duration(seconds: 5));
+      });
+
+      testWidgets('choosing this phone with nothing on the desktop switches', (
+        tester,
+      ) async {
+        final client = desktop(desktopPlays: false);
+        await tester.pumpWidget(
+          host(theme: theme, client: client, item: phoneItem, onDesktop: true),
+        );
+        await open(tester);
+        await tester.tap(find.text('This phone'));
+        await tester.pump();
+
+        expect(client.gets, isNot(contains(LinkOps.handoffCurrent)));
+        expect(playsOnDesktop(tester), isFalse);
+      });
+
+      testWidgets('a lost connection leaves the desktop unavailable', (
+        tester,
+      ) async {
+        final client = desktop()
+          ..connectionState = LinkConnectionState.disconnected;
+        await tester.pumpWidget(
+          host(theme: theme, client: client, item: phoneItem),
+        );
+        await open(tester);
+
+        expect(find.text('Not connected'), findsOneWidget);
+        expect(row(tester, 'link-device-desktop').onTap, isNull);
+      });
+
+      testWidgets('a phone host shows as a phone, without what it lacks', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(theme: theme, client: desktop(), item: phoneItem),
+        );
+        await open(tester);
+        expect(row(tester, 'link-device-desktop').icon, Icons.computer);
+        expect(find.text('File changes'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+
+        final phone = FakeLinkClient(
+          server: linkTestServer.announced(platform: 'android', features: []),
+          onGet: (op, query) => switch (op) {
+            LinkOps.state => _desktopState(),
+            LinkOps.downloads => throw StateError('no downloads on a phone'),
+            _ => null,
+          },
+        );
+        await tester.pumpWidget(
+          host(theme: theme, client: phone, item: phoneItem),
+        );
+        await open(tester);
+        expect(row(tester, 'link-device-desktop').icon, Icons.phone_android);
+        expect(find.text('File changes'), findsNothing);
+        expect(find.text('Downloads on Studio PC'), findsNothing);
+        expect(phone.gets, isNot(contains(LinkOps.downloads)));
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('the Devices button appears only with a paired desktop', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(theme: theme, child: const LinkDevicesButton()),
+        );
+        expect(findByTooltip('Devices'), findsNothing);
+
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            child: const LinkDevicesButton(),
+          ),
+        );
+        expect(findByTooltip('Devices'), findsOneWidget);
+        await tester.tap(findByTooltip('Devices'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byType(LinkDevicesSheet), findsOneWidget);
+        expect(find.text('Studio PC'), findsOneWidget);
+      });
+
+      testWidgets('the Devices button shows the device that plays', (
+        tester,
+      ) async {
+        final mornye = style == 'mornye';
+        Finder glyph(IconData icon) => find.descendant(
+          of: find.byKey(const ValueKey('link-devices-button')),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is AppIcon && widget.icon == icon,
+          ),
+        );
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            child: const LinkDevicesButton(),
+          ),
+        );
+        expect(
+          glyph(
+            mornye ? CupertinoIcons.device_phone_portrait : Icons.phone_android,
+          ),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            onDesktop: true,
+            remote: _Remote(),
+            child: const LinkDevicesButton(),
+          ),
+        );
+        expect(
+          glyph(mornye ? CupertinoIcons.desktopcomputer : Icons.computer),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('the sheet is as tall as its rows', (tester) async {
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            item: phoneItem,
+            client: FakeLinkClient(
+              onGet: (op, query) => switch (op) {
+                LinkOps.downloads => {'items': <Object>[]},
+                _ => <String, dynamic>{},
+              },
+            ),
+          ),
+        );
+        await open(tester);
+
+        expect(find.text('This phone'), findsOneWidget);
+        // Three choices and a jobs row, not most of the screen.
+        expect(
+          tester.getSize(find.byType(LinkDevicesSheet)).height,
+          lessThan(400),
+        );
+      });
+
+      testWidgets('offers Play together, marked Beta, next to the devices', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(theme: theme, client: desktop(), item: phoneItem),
+        );
+        await open(tester);
+
+        final together = row(tester, 'link-play-together');
+        expect(together.title, 'Play together');
+        expect(together.subtitle, 'This phone and Studio PC');
+        expect(together.selected, isFalse);
+        expect(together.onTap, isNotNull);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('link-play-together')),
+            matching: find.byType(BetaBadge),
+          ),
+          findsOneWidget,
+        );
+        // The three choices share one group.
+        final group = tester.widget<SettingsGroup>(
+          find
+              .ancestor(
+                of: find.byKey(const ValueKey('link-play-together')),
+                matching: find.byType(SettingsGroup),
+              )
+              .first,
+        );
+        expect(group.children, hasLength(3));
+        expect(find.byType(AppSlider), findsNothing);
+      });
+
+      testWidgets('Play together needs a connection and a song', (
+        tester,
+      ) async {
+        final offline = desktop()
+          ..connectionState = LinkConnectionState.disconnected;
+        await tester.pumpWidget(
+          host(theme: theme, client: offline, item: phoneItem),
+        );
+        await open(tester);
+        expect(row(tester, 'link-play-together').onTap, isNull);
+        // The desktop row above says it is not connected.
+        expect(
+          row(tester, 'link-play-together').subtitle,
+          'This phone and Studio PC',
+        );
+
+        // Connected, but neither device has a song: the row says so.
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(
+          host(theme: theme, client: desktop(desktopPlays: false)),
+        );
+        await open(tester);
+        expect(row(tester, 'link-play-together').onTap, isNull);
+        expect(
+          row(tester, 'link-play-together').subtitle,
+          'Play a song on either device first',
+        );
+      });
+
+      testWidgets('starting it keeps the sheet open and shows the timing', (
+        tester,
+      ) async {
+        final together = _Together();
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            item: phoneItem,
+            phonePlaying: true,
+            together: together,
+          ),
+        );
+        await open(tester);
+        await tester.tap(find.text('Play together'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(together.calls, ['start']);
+        expect(find.byType(LinkDevicesSheet), findsOneWidget);
+        expect(row(tester, 'link-play-together').selected, isTrue);
+        expect(row(tester, 'link-play-together').onTap, isNull);
+        // Neither device alone is checked; either one ends it there.
+        expect(row(tester, 'link-device-phone').selected, isFalse);
+        expect(row(tester, 'link-device-phone').onTap, isNotNull);
+        expect(row(tester, 'link-device-desktop').selected, isFalse);
+        expect(row(tester, 'link-device-desktop').onTap, isNotNull);
+        expect(find.text('Phone timing'), findsOneWidget);
+        expect(find.text('0 ms'), findsOneWidget);
+        expect(find.text('Earlier'), findsOneWidget);
+        expect(find.text('Later'), findsOneWidget);
+        expect(
+          tester.widget<AppSlider>(find.byType(AppSlider)).centered,
+          isTrue,
+        );
+      });
+
+      for (final (label, choice) in [
+        ('This phone', 'stop on phone'),
+        ('Studio PC', 'stop on desktop'),
+      ]) {
+        testWidgets('choosing $label while together ends it there', (
+          tester,
+        ) async {
+          final together = _Together(initial: _active);
+          final client = desktop();
+          await tester.pumpWidget(
+            host(
+              theme: theme,
+              client: client,
+              item: phoneItem,
+              phonePlaying: true,
+              together: together,
+            ),
+          );
+          await open(tester);
+          await tester.tap(find.text(label));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+
+          expect(together.calls, [choice]);
+          expect(find.byType(LinkDevicesSheet), findsNothing);
+          // No handoff: both already hold the queue.
+          expect(
+            client.posts.where((post) => post.op == LinkOps.handoffPlay),
+            isEmpty,
+          );
+        });
+      }
+
+      testWidgets('the timing shows a signed value and saves on release', (
+        tester,
+      ) async {
+        final together = _Together(
+          initial: const LinkTogetherState(
+            phase: LinkTogetherPhase.active,
+            shiftMs: -120,
+          ),
+        );
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            item: phoneItem,
+            together: together,
+          ),
+        );
+        await open(tester);
+        // A real minus sign.
+        expect(find.text('−120 ms'), findsOneWidget);
+
+        await tester.drag(find.byType(AppSlider), const Offset(60, 0));
+        await tester.pump();
+        final saved = together.calls.single;
+        expect(saved, startsWith('shift '));
+        final value = int.parse(saved.substring('shift '.length));
+        expect(value, greaterThan(-120));
+        expect(value % 10, 0);
+      });
+
+      testWidgets('a start that fails closes the sheet and says why', (
+        tester,
+      ) async {
+        final together = _Together(outcome: LinkTogetherStart.needsUpdate);
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            item: phoneItem,
+            together: together,
+          ),
+        );
+        await open(tester);
+        await tester.tap(find.text('Play together'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(find.byType(LinkDevicesSheet), findsNothing);
+        final message = find.text(
+          'Update Mornye on Studio PC to play together',
+        );
+        expect(message, findsOneWidget);
+        // The message wears the style's own chrome.
+        expect(
+          find.ancestor(of: message, matching: find.byType(MornyeGlassPanel)),
+          style == 'mornye' ? findsOneWidget : findsNothing,
+        );
+      });
+
+      testWidgets('the timing closes when Play together ends', (tester) async {
+        final together = _Together(initial: _active);
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            item: phoneItem,
+            together: together,
+          ),
+        );
+        await open(tester);
+        expect(find.byType(AppSlider), findsOneWidget);
+
+        // As when the connection drops while the sheet is open.
+        await together.stop(onPhone: true);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(AppSlider), findsNothing);
+        expect(row(tester, 'link-device-phone').selected, isTrue);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('the player says where the music plays', (tester) async {
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            child: const LinkPlayingOnLabel(),
+          ),
+        );
+        expect(find.textContaining('Playing on'), findsNothing);
+
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            onDesktop: true,
+            remote: _Remote(),
+            child: const LinkPlayingOnLabel(),
+          ),
+        );
+        expect(find.text('Playing on Studio PC'), findsOneWidget);
+        // Mornye names the device in Music's small footnote type.
+        expect(
+          tester
+              .widget<Text>(find.text('Playing on Studio PC'))
+              .style
+              ?.fontSize,
+          style == 'mornye' ? 13 : 14,
+        );
+        await tester.tap(find.text('Playing on Studio PC'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byType(LinkDevicesSheet), findsOneWidget);
+      });
+
+      testWidgets('the player shows a song on its way to the desktop', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(
+            theme: theme,
+            client: desktop(),
+            onDesktop: true,
+            remote: _Remote(const RemoteTransfer(sent: 25, total: 100)),
+            child: const LinkPlayingOnLabel(),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.textContaining('Sending this song to Studio PC'),
+          findsOneWidget,
+        );
+        expect(find.text('Playing on Studio PC'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('link-sending-progress')),
+          findsOneWidget,
+        );
+      });
+    });
+  }
+}

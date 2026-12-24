@@ -1,0 +1,2094 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassBackdropGroup;
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EButton, M3EButtonGroup, M3EButtonGroupType;
+import 'package:mornye/controllers/clickable_metadata.dart'
+    show ClickableArtistName;
+import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/download_item.dart';
+import 'package:mornye/models/settings.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/providers/download_queue_provider.dart';
+import 'package:mornye/models/unified_library_item.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
+import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/library_directory_provider.dart';
+import 'package:mornye/providers/library_genres_provider.dart';
+import 'package:mornye/providers/library_search_provider.dart';
+import 'package:mornye/providers/library_source_provider.dart';
+import 'package:mornye/providers/local_library_provider.dart';
+import 'package:mornye/providers/playback_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/screens/library_mix_screen.dart';
+import 'package:mornye/screens/library_tracks_folder_screen.dart';
+import 'package:mornye/screens/queue_tab.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_directory_index.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/theme/app_theme.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/album_detail_header.dart'
+    show MornyeActionCapsule;
+import 'package:mornye/widgets/app_choice_chip.dart';
+import 'package:mornye/widgets/app_search_field.dart';
+import 'package:mornye/widgets/desktop/desktop_album_grid.dart';
+import 'package:mornye/widgets/animated_library_sliver_grid.dart';
+import 'package:mornye/widgets/library_directory_view.dart';
+import 'package:mornye/widgets/library_fast_scroller.dart';
+import 'package:mornye/widgets/library_track_selection_bar.dart';
+import 'package:mornye/widgets/settings_form_choice.dart'
+    show SettingsFormPopUp;
+import 'package:mornye/widgets/song_row_tap.dart';
+import 'package:mornye/widgets/track_card.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'support/empty_library_lyrics.dart';
+import 'support/library_playback_recorder.dart';
+import 'support/page_back.dart';
+import 'support/tooltip_finder.dart';
+
+class _Settings extends SettingsNotifier {
+  _Settings(this.initial);
+
+  final AppSettings? initial;
+
+  // The Rewind banner animates for as long as it is shown; keep it off so
+  // the page settles.
+  @override
+  AppSettings build() =>
+      initial ??
+      const AppSettings(
+        defaultLibraryView: 'all',
+        historyViewMode: 'list',
+        listeningStatisticsEnabled: false,
+      );
+}
+
+/// Downloaded songs added on [dates]. With a queue item present and the
+/// database page empty, the Library renders this in-memory snapshot.
+class _History extends DownloadHistoryNotifier {
+  _History(this.dates, this.artists);
+
+  final List<DateTime> dates;
+  final List<String> artists;
+
+  @override
+  DownloadHistoryState build() => DownloadHistoryState(
+    items: [
+      for (final (index, date) in dates.indexed)
+        DownloadHistoryItem(
+          id: 'song-$index',
+          trackName: 'Song $index',
+          artistName: artists[index % artists.length],
+          albumName: 'Album $index',
+          filePath: '/music/song-$index.flac',
+          service: 'example-provider',
+          downloadedAt: date,
+        ),
+    ],
+    totalCount: dates.length,
+  );
+}
+
+class _Local extends LocalLibraryNotifier {
+  _Local([this.initial]);
+
+  final LocalLibraryState? initial;
+
+  @override
+  LocalLibraryState build() => initial ?? LocalLibraryState();
+}
+
+class _Collections extends LibraryCollectionsNotifier {
+  _Collections(this.playlists, [this.loved = const []]);
+
+  final List<UserPlaylistCollection> playlists;
+  final List<CollectionTrackEntry> loved;
+
+  @override
+  LibraryCollectionsState build() => LibraryCollectionsState(
+    isLoaded: true,
+    playlists: playlists,
+    loved: loved,
+  );
+}
+
+class _Queue extends DownloadQueueNotifier {
+  @override
+  DownloadQueueState build() => DownloadQueueState();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final queries = <String>[];
+  final albumRows = <List<Object?>>[];
+
+  setUp(() {
+    queries.clear();
+    albumRows.clear();
+    SharedPreferences.setMockInitialValues({});
+    final previousFactory = databaseFactoryOrNull;
+    databaseFactory = databaseFactorySqflitePlugin;
+    addTearDown(() => databaseFactory = previousFactory);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    messenger.setMockMethodCallHandler(paths, (_) async => '/test/documents');
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    // Most tests use an empty database; album order tests supply page rows.
+    const sqlite = MethodChannel('com.tekartik.sqflite');
+    final versions = <int, int>{};
+    messenger.setMockMethodCallHandler(sqlite, (call) async {
+      final args = (call.arguments as Map?) ?? {};
+      if (call.method == 'openDatabase') {
+        final id = versions.length + 1;
+        versions[id] = (args['path'] as String).endsWith('history.db')
+            ? HistoryDatabase.schemaVersion
+            : LibraryDatabase.schemaVersion;
+        return {'id': id};
+      }
+      final sql = args['sql'] as String? ?? '';
+      if (call.method == 'execute' && sql.contains('CREATE VIRTUAL TABLE')) {
+        throw PlatformException(code: 'sqlite_error', message: 'no fts5');
+      }
+      if (call.method != 'query') return null;
+      queries.add(sql);
+      if (sql.toLowerCase().contains('pragma user_version')) {
+        return {
+          'columns': ['user_version'],
+          'rows': [
+            [versions[args['id']]],
+          ],
+        };
+      }
+      if (sql.trimLeft().startsWith('SELECT *') &&
+          sql.contains('sample_file_path') &&
+          sql.contains('AS queue_source')) {
+        return {
+          'columns': [
+            'queue_source',
+            'album_key',
+            'album_name',
+            'artist_name',
+            'track_count',
+            'sort_added',
+            'sample_file_path',
+            'sort_release',
+          ],
+          'rows': albumRows,
+        };
+      }
+      return {'columns': <String>[], 'rows': <List<Object?>>[]};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(sqlite, null));
+  });
+  tearDown(() => debugDesktopPlatformOverride = null);
+
+  Future<void> pumpLibrary(
+    WidgetTester tester, {
+    bool desktop = false,
+    bool mornye = false,
+    bool reduceMotion = false,
+    List<DateTime>? dates,
+    List<String> artists = const ['Artist'],
+    List<UserPlaylistCollection> playlists = const [],
+    List<CollectionTrackEntry> loved = const [],
+    bool withQueueItem = true,
+    String? librarySection,
+    List<Override> overrides = const [],
+    Size size = const Size(1280, 900),
+    AppSettings? settings,
+    LocalLibraryState? local,
+    ValueNotifier<bool>? style,
+  }) async {
+    // Whether the Mornye style is on; a test may change it while it runs.
+    final mornyeStyle = style ?? ValueNotifier(mornye);
+    if (style == null) addTearDown(mornyeStyle.dispose);
+    final preferences = await SharedPreferences.getInstance();
+    debugDesktopPlatformOverride = desktop;
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final queue = DownloadQueueLookup.fromItems([
+      if (withQueueItem)
+        DownloadItem(
+          id: 'completed',
+          track: const Track(
+            id: 'song',
+            name: 'Song',
+            artistName: 'Artist',
+            albumName: 'Album',
+            duration: 1000,
+          ),
+          service: 'example-provider',
+          status: DownloadStatus.completed,
+          createdAt: DateTime(2026),
+        ),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          // These tests play songs with a tap on the row.
+          librarySongTapPlaysProvider.overrideWithValue(true),
+          settingsProvider.overrideWith(
+            () => _Settings(
+              settings ??
+                  (hasPersistedAppSettings(preferences)
+                      ? loadBootstrapSettings(preferences)
+                      : null),
+            ),
+          ),
+          downloadHistoryProvider.overrideWith(
+            () => _History(dates ?? [DateTime(2026, 1, 10)], artists),
+          ),
+          localLibraryProvider.overrideWith(() => _Local(local)),
+          libraryCollectionsProvider.overrideWith(
+            () => _Collections(playlists, loved),
+          ),
+          downloadQueueProvider.overrideWith(_Queue.new),
+          downloadQueueLookupProvider.overrideWithValue(queue),
+          ...overrides,
+        ],
+        child: ValueListenableBuilder<bool>(
+          valueListenable: mornyeStyle,
+          builder: (context, styleMornye, _) => MaterialApp(
+            theme: styleMornye
+                ? MornyeTheme.build(Brightness.light)
+                : AppTheme.light(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(disableAnimations: reduceMotion),
+              child: child!,
+            ),
+            // Mornye opens Songs as a section page from its Library root.
+            home: Scaffold(
+              body: QueueTab(
+                librarySection: librarySection ?? (mornye ? 'all' : null),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    // A loading indicator spins while the database page is pending, so the
+    // page never settles; pump for a bounded time instead.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  AppLocalizations l10nOf(WidgetTester tester) =>
+      AppLocalizations.of(tester.element(find.byType(QueueTab)));
+
+  /// What opens the sort choices: Material's Sort tool, Mornye's Filters
+  /// button, which on a computer is the toolbar's Filters disc.
+  Finder sortMenuButton(
+    WidgetTester tester, {
+    required bool desktop,
+    required bool mornye,
+  }) {
+    final l10n = l10nOf(tester);
+    if (desktop && mornye) {
+      return findByTooltip(l10n.libraryFilterTitle).hitTestable();
+    }
+    return find
+        .text(mornye ? l10n.libraryFilterTitle : l10n.libraryFilterSortLatest)
+        .hitTestable();
+  }
+
+  /// Picks a sort choice in the open sheet. Mornye on a computer keeps the
+  /// choices in the filter form's Sort pop-up.
+  Future<void> chooseSort(
+    WidgetTester tester,
+    String label, {
+    required bool desktop,
+    required bool mornye,
+  }) async {
+    if (desktop && mornye) {
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is SettingsFormPopUp &&
+              widget.semanticLabel == l10nOf(tester).libraryFilterSort,
+        ),
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.tap(find.text(label).last);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      return;
+    }
+    final choice = find.text(label);
+    await tester.ensureVisible(choice);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(choice);
+  }
+
+  Finder toolButton(String? tooltip, {String? label}) => find
+      .byWidgetPredicate(
+        (widget) =>
+            widget is M3EButton &&
+            (tooltip == null || widget.tooltip == tooltip) &&
+            (label == null ||
+                (widget.label is Text &&
+                    (widget.label! as Text).data == label)),
+      )
+      .hitTestable();
+
+  for (final (view, mornye) in [
+    ('grid', false),
+    ('list', false),
+    ('list', true),
+  ]) {
+    testWidgets('the Library $view keeps its songs when the bottom bar moves '
+        '(Mornye: $mornye)', (tester) async {
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        size: const Size(412, 915),
+        dates: List.filled(90, DateTime(2026, 1, 12)),
+        settings: AppSettings(
+          defaultLibraryView: 'all',
+          historyViewMode: view,
+          listeningStatisticsEnabled: false,
+        ),
+      );
+      final card = view == 'grid' ? TrackGridCard : TrackCard;
+      expect(find.byType(card), findsWidgets);
+      var builds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (element.widget.runtimeType == card) builds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      for (final height in [80.0, 112.0, 144.0, 96.0, 0.0]) {
+        tester.view.padding = FakeViewPadding(bottom: height);
+        await tester.pump(const Duration(milliseconds: 16));
+        final thumb = tester.widget<LibraryFastScroller>(
+          find.byType(LibraryFastScroller),
+        );
+        expect(thumb.bottomPadding, height);
+      }
+      expect(builds, 0);
+
+      await tester.longPress(find.text('Song 0').hitTestable());
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final bar = find.byType(LibraryTrackSelectionBar);
+      expect(bar, findsOneWidget);
+      builds = 0;
+      tester.view.padding = const FakeViewPadding(bottom: 88);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<LibraryTrackSelectionBar>(bar).bottomPadding, 88);
+      final selectedBuilds = builds;
+
+      await tester.binding.handlePopRoute();
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(bar, findsNothing);
+      builds = 0;
+      tester.view.padding = const FakeViewPadding(bottom: 128);
+      await tester.pump();
+      expect((selectedBuilds, builds), (0, 0));
+    });
+  }
+
+  testWidgets('fast grid scrubbing builds only the cards in view', (
+    tester,
+  ) async {
+    await pumpLibrary(
+      tester,
+      size: const Size(412, 915),
+      dates: List.filled(300, DateTime(2026, 1, 12)),
+      settings: const AppSettings(
+        defaultLibraryView: 'all',
+        historyViewMode: 'grid',
+        listeningStatisticsEnabled: false,
+      ),
+    );
+    final scroll = tester.state<NestedScrollViewState>(
+      find.byType(NestedScrollView),
+    );
+    scroll.innerController.jumpTo(1200);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final thumb = find
+        .descendant(
+          of: find.byType(LibraryFastScroller),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is GestureDetector &&
+                widget.onVerticalDragUpdate != null,
+          ),
+        )
+        .hitTestable();
+    final drag = await tester.startGesture(tester.getCenter(thumb));
+    await drag.moveBy(const Offset(0, 24));
+    await tester.pump();
+    final cards = find.byType(TrackGridCard);
+    final cached = find.byType(TrackGridCard, skipOffstage: false);
+    final start = scroll.innerController.offset;
+    for (var i = 0; i < 5; i++) {
+      await drag.moveBy(const Offset(0, 64));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(cards, findsWidgets);
+      expect(cached.evaluate().length, cards.evaluate().length);
+    }
+    final end = scroll.innerController.offset;
+    expect(end - start, greaterThan(4000));
+    final first = tester.element(cards.first);
+    await drag.up();
+    await tester.pump();
+    expect(cached.evaluate().length, greaterThan(cards.evaluate().length));
+    expect(tester.element(cards.first), same(first));
+    expect(scroll.innerController.offset, end);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets(
+      'a long jump with larger text reaches the same song as scrolling '
+      '(Mornye: $mornye)',
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pumpLibrary(
+          tester,
+          mornye: mornye,
+          size: const Size(540, 915),
+          artists: const ['Artist', 'First artist, Second artist', '作曲家'],
+          dates: List.generate(
+            150,
+            (index) => DateTime(2026, 12 - index ~/ 18),
+          ),
+        );
+        final scroll = tester
+            .state<NestedScrollViewState>(find.byType(NestedScrollView))
+            .innerController;
+        final first = find.byType(TrackCard).first;
+        const target = 8130.25;
+        scroll.jumpTo(target);
+        await tester.pump();
+        final title = tester.widget<TrackCard>(first).title;
+        final position = tester.getTopLeft(first);
+        // Overlapping steps lay out each intervening song with all controls.
+        for (var y = 0.0; y < target; y += 650) {
+          scroll.jumpTo(y);
+          await tester.pump();
+        }
+        scroll.jumpTo(target);
+        await tester.pump();
+        expect(tester.widget<TrackCard>(first).title, title);
+        expect(tester.getTopLeft(first), position);
+      },
+    );
+
+    testWidgets('the Library search button skips distant songs '
+        '(Mornye: $mornye)', (tester) async {
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        size: const Size(412, 915),
+        dates: List.filled(300, DateTime(2026, 1, 12)),
+      );
+      final scroll = tester.state<NestedScrollViewState>(
+        find.byType(NestedScrollView),
+      );
+      final first = tester.widget<TrackCard>(find.byType(TrackCard).first);
+      final covers = <String>{};
+      final builtCards = <String>{};
+      var artistRows = 0;
+      final saved = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        saved?.call(element, builtOnce);
+        final widget = element.widget;
+        if (widget is TrackCard) builtCards.add(widget.title);
+        if (widget is ClickableArtistName && !builtOnce) artistRows++;
+        if (widget is Hero && widget.tag.toString().startsWith('cover_lib_')) {
+          covers.add(widget.tag.toString());
+        }
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = saved);
+      final cards = find.byType(TrackCard, skipOffstage: false);
+      // Follow a long jump with a smaller one just beyond the cache.
+      for (final offset in [12000.25, 13900.25]) {
+        covers.clear();
+        builtCards.clear();
+        artistRows = 0;
+        scroll.innerController.jumpTo(offset);
+        await tester.pump();
+        final retained = tester.widgetList<TrackCard>(cards).toList();
+        expect(retained.length, inInclusiveRange(1, 30));
+        expect(covers.length, inInclusiveRange(1, retained.length + 1));
+        expect(builtCards.length, inInclusiveRange(1, retained.length + 1));
+        // All skipped songs credit the same artist. One layout is enough.
+        expect(artistRows, inInclusiveRange(1, retained.length + 2));
+        for (final card in retained) {
+          expect(card.leading, isA<Hero>());
+          expect(card.onTap, isNotNull);
+        }
+      }
+      debugOnRebuildDirtyWidget = saved;
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text(first.title), findsNothing);
+
+      final built = <String>{};
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (element.widget case TrackCard(:final title)) built.add(title);
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      await tester.tap(find.byKey(const ValueKey('library-search-action')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(seconds: 1));
+      expect(scroll.outerController.offset, 0);
+      expect(scroll.innerController.offset, 0);
+      expect(find.text(first.title), findsOneWidget);
+      expect(built, contains(first.title));
+      expect(built.length, lessThan(25));
+
+      // A second drag can resume inside the range measured before search.
+      built.clear();
+      scroll.innerController.jumpTo(8000.25);
+      await tester.pump();
+      expect(find.text(first.title), findsNothing);
+      expect(built.length, inInclusiveRange(1, 24));
+    });
+  }
+
+  testWidgets('Mornye shares toolbar glass without grouping scrolling songs', (
+    tester,
+  ) async {
+    await pumpLibrary(tester, mornye: true);
+    final buttons = find.descendant(
+      of: find.byType(SliverAppBar),
+      matching: find.byType(MornyeActionCapsule),
+    );
+    expect(buttons, findsNWidgets(2));
+    final back = tester.element(buttons.first);
+    final search = tester.element(buttons.last);
+    final liquid = GlassBackdropGroup.keyOf(back);
+    final frosted = BackdropGroup.of(back);
+    expect(liquid, isNotNull);
+    expect(frosted, isNotNull);
+    expect(GlassBackdropGroup.keyOf(search), same(liquid));
+    expect(BackdropGroup.of(search), same(frosted));
+    final song = tester.element(find.text('Song 0'));
+    expect(GlassBackdropGroup.keyOf(song), isNull);
+    expect(BackdropGroup.of(song), isNull);
+  });
+
+  for (final desktop in [false, true]) {
+    for (final trackCount in <int?>[null, 0, 143]) {
+      testWidgets(
+        'Material opens Playlists without downloaded or local songs '
+        '(desktop: $desktop, playlist tracks: $trackCount)',
+        (tester) async {
+          final now = DateTime(2026);
+          await pumpLibrary(
+            tester,
+            desktop: desktop,
+            dates: const [],
+            withQueueItem: false,
+            playlists: [
+              if (trackCount != null)
+                UserPlaylistCollection(
+                  id: 'remote-playlist',
+                  name: 'Example saved playlist',
+                  createdAt: now,
+                  updatedAt: now,
+                  tracks: [
+                    for (var i = 0; i < trackCount; i++)
+                      CollectionTrackEntry(
+                        key: 'example:$i',
+                        addedAt: now,
+                        track: Track(
+                          id: 'example:$i',
+                          name: 'Remote song $i',
+                          artistName: 'Example Artist',
+                          albumName: 'Example Album',
+                          duration: 180,
+                          source: 'example',
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          );
+          final l10n = l10nOf(tester);
+          final playlistsTab = find.descendant(
+            of: find.byType(TabBar),
+            matching: find.text(l10n.searchPlaylists),
+          );
+          expect(playlistsTab.hitTestable(), findsOneWidget);
+          await tester.tap(playlistsTab);
+          // Let the spatial spring finish before clicking inside the page.
+          for (var i = 0; i < 40; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(find.text(l10n.collectionCreatePlaylist), findsOneWidget);
+          if (trackCount != null) {
+            expect(find.byType(AppSearchField), findsOneWidget);
+            expect(find.text('Example saved playlist'), findsOneWidget);
+            // Songs by name, as the list row of the same playlist says.
+            expect(
+              find.text(l10n.collectionPlaylistTracks(trackCount)),
+              findsOneWidget,
+            );
+            await tester.tap(find.text('Example saved playlist'));
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+            expect(
+              tester
+                  .widget<LibraryTracksFolderScreen>(
+                    find.byType(LibraryTracksFolderScreen),
+                  )
+                  .playlistId,
+              'remote-playlist',
+            );
+            if (trackCount > 0) {
+              expect(find.text('Remote song 0'), findsOneWidget);
+            }
+          }
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant({
+          desktop ? TargetPlatform.windows : TargetPlatform.android,
+        }),
+      );
+    }
+
+    testWidgets('Material joins sort, filter and view in one connected group '
+        '(desktop: $desktop)', (tester) async {
+      await pumpLibrary(tester, desktop: desktop);
+      final l10n = l10nOf(tester);
+
+      final groups = find.byType(M3EButtonGroup);
+      expect(groups, findsOneWidget);
+      final group = tester.widget<M3EButtonGroup>(groups);
+      expect(group.type, M3EButtonGroupType.connected);
+      expect(group.actions, hasLength(4));
+      // Shuffle leads the Songs page's tools as one of them.
+      expect(group.actions[0].tooltip, l10n.actionShuffle);
+      expect(group.actions[0].label, isNull);
+      // Sort keeps its label so the current order stays visible.
+      expect(
+        (group.actions[1].label! as Text).data,
+        l10n.libraryFilterSortLatest,
+      );
+      expect((group.actions[2].label! as Text).data, l10n.libraryFilterTitle);
+      expect(group.actions[3].tooltip, l10n.appearanceHistoryViewGrid);
+      expect(group.actions[3].label, isNull);
+      expect(group.selectedIndex, isNull);
+
+      // A compact visual that keeps the 48dp touch target.
+      expect(tester.getSize(groups).height, desktop ? 40 : 44);
+      final sort = toolButton(null, label: l10n.libraryFilterSortLatest);
+      expect(sort, findsOneWidget);
+      final above = tester.getRect(sort).topCenter - const Offset(0, 1);
+      expect(
+        tester.hitTestOnBinding(above).path.map((entry) => entry.target),
+        contains(tester.renderObject(sort)),
+      );
+    });
+  }
+
+  testWidgets('the desktop sort menu opens below its button when it fits', (
+    tester,
+  ) async {
+    await pumpLibrary(tester, desktop: true);
+    tester.view.physicalSize = const Size(1280, 1200);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final l10n = l10nOf(tester);
+    final sort = toolButton(null, label: l10n.libraryFilterSortLatest);
+    final sortRect = tester.getRect(sort);
+
+    await tester.tap(sort);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    final oldest = find.text(l10n.libraryFilterSortOldest);
+    expect(oldest, findsOneWidget);
+    // The menu shifts left to stay inside the window, so only its top is
+    // tied to the button.
+    expect(tester.getRect(oldest).top, greaterThanOrEqualTo(sortRect.bottom));
+  });
+
+  for (final desktop in [false, true]) {
+    for (final mornye in [false, true]) {
+      testWidgets('title sort survives a fresh Library and settings scope '
+          '(desktop: $desktop, Mornye: $mornye)', (tester) async {
+        await pumpLibrary(tester, desktop: desktop, mornye: mornye);
+        final l10n = l10nOf(tester);
+        await tester.tap(
+          sortMenuButton(tester, desktop: desktop, mornye: mornye),
+        );
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await chooseSort(
+          tester,
+          l10n.searchSortTitleAZ,
+          desktop: desktop,
+          mornye: mornye,
+        );
+        if (mornye) {
+          await tester.ensureVisible(find.text(l10n.libraryFilterApply));
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.tap(find.text(l10n.libraryFilterApply));
+        }
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        final preferences = await SharedPreferences.getInstance();
+        expect(loadBootstrapSettings(preferences).historySortMode, 'a-z');
+        await tester.pumpWidget(const SizedBox.shrink());
+        queries.clear();
+        await pumpLibrary(tester, desktop: desktop, mornye: mornye);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(QueueTab)),
+        );
+        expect(container.read(settingsProvider).historySortMode, 'a-z');
+        expect(
+          queries.any((sql) => sql.contains('ORDER BY sort_track ASC')),
+          isTrue,
+        );
+        if (!mornye) {
+          expect(
+            find.text(l10n.searchSortTitleAZ).hitTestable(),
+            findsOneWidget,
+          );
+          expect(find.text(l10n.libraryFilterSortLatest), findsNothing);
+        }
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('size sort applies from the Library menu '
+          '(desktop: $desktop, Mornye: $mornye)', (tester) async {
+        await pumpLibrary(tester, desktop: desktop, mornye: mornye);
+        final l10n = l10nOf(tester);
+        // The search field scrolls with the page over its plain background.
+        expect(
+          find.descendant(
+            of: find.byType(AppSearchField),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsNothing,
+        );
+        await tester.tap(
+          sortMenuButton(tester, desktop: desktop, mornye: mornye),
+        );
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        if (mornye && !desktop) {
+          await tester.ensureVisible(
+            find.text(l10n.libraryFilterSortSizeLargest),
+          );
+        }
+        if (!(mornye && desktop)) {
+          expect(find.text(l10n.libraryFilterSortSizeLargest), findsOneWidget);
+          expect(find.text(l10n.libraryFilterSortSizeSmallest), findsOneWidget);
+        }
+        await chooseSort(
+          tester,
+          l10n.libraryFilterSortSizeLargest,
+          desktop: desktop,
+          mornye: mornye,
+        );
+        if (mornye) {
+          await tester.ensureVisible(find.text(l10n.libraryFilterApply));
+          await tester.tap(find.text(l10n.libraryFilterApply));
+        }
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(queries.any((sql) => sql.contains('sort_size DESC')), isTrue);
+        expect(find.text(l10n.libraryFilterSortSizeSmallest), findsNothing);
+        if (!mornye) {
+          await tester.tap(
+            find.descendant(
+              of: find.byType(TabBar),
+              matching: find.text(l10n.searchPlaylists),
+            ),
+          );
+          for (var i = 0; i < 40; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          final preferences = await SharedPreferences.getInstance();
+          expect(
+            loadBootstrapSettings(preferences).historySortMode,
+            'size-desc',
+          );
+          await tester.tap(
+            find
+                .descendant(of: find.byType(TabBar), matching: find.byType(Tab))
+                .first,
+          );
+          for (var i = 0; i < 40; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            find.text(l10n.libraryFilterSortSizeLargest).hitTestable(),
+            findsOneWidget,
+          );
+        }
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('album grid preserves year order across local and downloads '
+          '(desktop: $desktop, Mornye: $mornye)', (tester) async {
+        albumRows.addAll([
+          ['local', 'new|artist', 'New', 'Artist', 2, 1, '/new.flac', 2026],
+          [
+            'downloaded',
+            'old|artist',
+            'Old',
+            'Artist',
+            2,
+            1,
+            '/old.flac',
+            2001,
+          ],
+          [
+            'local',
+            'unknown|artist',
+            'Unknown',
+            'Artist',
+            2,
+            1,
+            '/unknown.flac',
+            0,
+          ],
+        ]);
+        await pumpLibrary(
+          tester,
+          desktop: desktop,
+          mornye: mornye,
+          librarySection: 'albums',
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(QueueTab)),
+        );
+        container
+            .read(settingsProvider.notifier)
+            .setHistorySortMode('year-desc');
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        final grid = find.byType(AnimatedLibrarySliverGrid);
+        final delegate =
+            tester.widget<AnimatedLibrarySliverGrid>(grid).delegate
+                as SliverChildBuilderDelegate;
+        expect(delegate.childCount, 3);
+        expect(
+          [
+            for (var i = 0; i < delegate.childCount!; i++)
+              delegate.builder(tester.element(grid), i)!.key,
+          ],
+          [
+            const ValueKey('local_new|artist'),
+            const ValueKey('Old|Artist'),
+            const ValueKey('local_unknown|artist'),
+          ],
+        );
+        expect(tester.takeException(), isNull);
+      });
+
+      for (final newest in [false, true]) {
+        testWidgets('year sort applies and restores from the Library menu '
+            '(desktop: $desktop, Mornye: $mornye, newest: $newest)', (
+          tester,
+        ) async {
+          await pumpLibrary(tester, desktop: desktop, mornye: mornye);
+          final l10n = l10nOf(tester);
+          final label = newest
+              ? l10n.libraryFilterSortYearDesc
+              : l10n.libraryFilterSortYearAsc;
+          final mode = newest ? 'year-desc' : 'year-asc';
+          await tester.tap(
+            sortMenuButton(tester, desktop: desktop, mornye: mornye),
+          );
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          await chooseSort(tester, label, desktop: desktop, mornye: mornye);
+          if (mornye) {
+            await tester.ensureVisible(find.text(l10n.libraryFilterApply));
+            await tester.pump(const Duration(milliseconds: 300));
+            await tester.tap(find.text(l10n.libraryFilterApply));
+          }
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          final preferences = await SharedPreferences.getInstance();
+          expect(loadBootstrapSettings(preferences).historySortMode, mode);
+          expect(
+            queries.any(
+              (sql) =>
+                  sql.contains('THEN CAST(') &&
+                  sql.contains('sort_release ${newest ? 'DESC' : 'ASC'}'),
+            ),
+            isTrue,
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          await pumpLibrary(tester, desktop: desktop, mornye: mornye);
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(QueueTab)),
+          );
+          expect(container.read(settingsProvider).historySortMode, mode);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+  }
+
+  testWidgets('the view tool switches the Library to the grid', (tester) async {
+    await pumpLibrary(tester);
+    final l10n = l10nOf(tester);
+
+    await tester.tap(toolButton(l10n.appearanceHistoryViewGrid));
+    await tester.pump();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(QueueTab)),
+    );
+    expect(container.read(settingsProvider).historyViewMode, 'grid');
+  });
+
+  testWidgets('switching Library layout keeps dismissed search out of focus', (
+    tester,
+  ) async {
+    await pumpLibrary(tester, size: const Size(412, 915));
+    final editor = find.descendant(
+      of: find.byType(AppSearchField),
+      matching: find.byType(EditableText),
+    );
+    await tester.showKeyboard(editor);
+    final focus = tester.widget<EditableText>(editor).focusNode;
+    final page = focus.enclosingScope!;
+    // Let the focused editor register its outside-tap handler.
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    // Android Back hides the keyboard without moving the cursor.
+    tester.testTextInput.hide();
+    await tester.pump();
+    await tester.tap(toolButton(l10nOf(tester).appearanceHistoryViewGrid));
+    await tester.pump();
+    expect(focus.hasFocus, isFalse);
+    // The tab's navigator may give focus back to the page on rebuild.
+    page.requestFocus();
+    await tester.pump();
+    expect(focus.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+
+    await tester.tap(editor);
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.enterText(editor, 'song');
+    await tester.pump();
+    await tester.tap(findByTooltip(l10nOf(tester).dialogClear).hitTestable());
+    await tester.pump();
+    page.requestFocus();
+    await tester.pump();
+    expect(tester.widget<EditableText>(editor).controller.text, isEmpty);
+    expect(focus.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('reduced motion keeps the separate Material buttons', (
+    tester,
+  ) async {
+    await pumpLibrary(tester, reduceMotion: true);
+    final l10n = l10nOf(tester);
+
+    expect(find.byType(M3EButtonGroup), findsNothing);
+    expect(find.text(l10n.libraryFilterSortLatest), findsOneWidget);
+    expect(find.text(l10n.libraryFilterTitle), findsOneWidget);
+  });
+
+  testWidgets('the Folders tab browses the Library by folder', (tester) async {
+    await pumpLibrary(tester);
+    final l10n = l10nOf(tester);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.libraryFolders),
+      ),
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.byType(LibraryDirectoryView), findsOneWidget);
+    // The mocked database has no songs.
+    expect(find.text(l10n.libraryFoldersEmptyTitle), findsOneWidget);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(QueueTab)),
+    );
+    expect(container.read(settingsProvider).historyFilterMode, 'folders');
+  });
+
+  testWidgets('a cleared search returns to the tab it was started on', (
+    tester,
+  ) async {
+    // The Library opens on Playlists, the page it was left on.
+    await pumpLibrary(
+      tester,
+      settings: const AppSettings(
+        defaultLibraryView: 'last',
+        historyFilterMode: 'playlists',
+        historyViewMode: 'list',
+        listeningStatisticsEnabled: false,
+      ),
+      overrides: [
+        ...emptyLibraryLyrics,
+        librarySearchProvider.overrideWith((ref, request) async => []),
+        libraryTypoSearchProvider.overrideWith((ref, request) async => []),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    double? page() =>
+        tester.widget<PageView>(find.byType(PageView)).controller!.page;
+    expect(page(), 4);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.searchSongs),
+      ),
+    );
+    await settle();
+    expect(page(), 0);
+
+    final field = find.descendant(
+      of: find.byType(AppSearchField),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(field, 'Track');
+    await settle();
+    expect(find.byKey(const ValueKey('library-search-results')), findsOne);
+    await tester.enterText(field, '');
+    await settle();
+
+    // The pager is back on Songs, the tab that is still marked.
+    expect(page(), 0);
+    expect(find.text(l10n.collectionNoPlaylistsYet), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a style change and back keeps the page of the marked tab', (
+    tester,
+  ) async {
+    final style = ValueNotifier(false);
+    addTearDown(style.dispose);
+    await pumpLibrary(tester, style: style);
+    final l10n = l10nOf(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    final pager = find.descendant(
+      of: find.byType(QueueTab),
+      matching: find.byType(PageView),
+    );
+    double? page() => tester.widget<PageView>(pager).controller!.page;
+    expect(page(), 0);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.historyFilterAlbums),
+      ),
+    );
+    await settle();
+    expect(page(), 1);
+
+    // Mornye shows its own Library root; Material builds its pager anew.
+    style.value = true;
+    await settle();
+    style.value = false;
+    await settle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(QueueTab)),
+    );
+    expect(container.read(settingsProvider).historyFilterMode, 'albums');
+    expect(page(), 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('another Library page leaves playlist selection', (tester) async {
+    final now = DateTime(2026);
+    await pumpLibrary(
+      tester,
+      settings: const AppSettings(
+        defaultLibraryView: 'last',
+        historyFilterMode: 'playlists',
+        historyViewMode: 'list',
+        listeningStatisticsEnabled: false,
+      ),
+      playlists: [
+        UserPlaylistCollection(
+          id: 'example-playlist',
+          name: 'Example saved playlist',
+          createdAt: now,
+          updatedAt: now,
+          tracks: const [],
+        ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await tester.longPress(find.text('Example saved playlist').hitTestable());
+    await settle();
+    expect(find.text(l10n.selectionSelected(1)), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.searchSongs),
+      ),
+    );
+    await settle();
+    expect(find.text(l10n.selectionSelected(1)), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('a playlist card names its playlist in the main text colour '
+        '(mornye=$mornye)', (tester) async {
+      final now = DateTime(2026);
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        librarySection: mornye ? 'playlists' : null,
+        size: const Size(390, 844),
+        settings: const AppSettings(
+          defaultLibraryView: 'last',
+          historyFilterMode: 'playlists',
+          historyViewMode: 'grid',
+          listeningStatisticsEnabled: false,
+        ),
+        playlists: [
+          UserPlaylistCollection(
+            id: 'example-playlist',
+            name: 'Example saved playlist',
+            createdAt: now,
+            updatedAt: now,
+            tracks: const [],
+          ),
+        ],
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      // The card, not a list row.
+      expect(
+        find.text(l10nOf(tester).collectionPlaylistTracks(0)),
+        findsOneWidget,
+      );
+      // A screen reader hears the same count once, not "0 items" and not
+      // the texts under the cover a second time.
+      expect(
+        find.bySemanticsLabel('Open Example saved playlist, 0 tracks'),
+        findsOneWidget,
+      );
+      final name = find.text('Example saved playlist');
+      final text = tester.widget<Text>(name.first);
+      final scheme = Theme.of(tester.element(name.first)).colorScheme;
+      expect(text.style?.color, scheme.onSurface);
+      expect(tester.takeException(), isNull);
+
+      // Selecting hides Create playlist; the cards must not jump up.
+      final before = tester.getTopLeft(name.first).dy;
+      await tester.longPress(name.first);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text(l10nOf(tester).selectionSelected(1)), findsOneWidget);
+      expect(tester.getTopLeft(name.first).dy, before);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('the Genres tab lists genres and opens one; six tabs scroll at '
+      'phone width', (tester) async {
+    const genre = LibraryBrowseEntry(
+      source: '',
+      key: 'rock',
+      name: 'Rock',
+      artist: '',
+      samplePath: '',
+      trackCount: 2,
+    );
+    await pumpLibrary(
+      tester,
+      size: const Size(390, 844),
+      overrides: [
+        libraryGenresProvider.overrideWith((ref) async => const [genre]),
+        libraryGenreSongsProvider.overrideWith(
+          (ref, key) async => [
+            for (final id in ['a', 'b'])
+              UnifiedLibraryItem.fromLocalLibrary(
+                LocalLibraryItem(
+                  id: id,
+                  trackName: 'Rock song $id',
+                  artistName: 'Artist',
+                  albumName: 'Album',
+                  filePath: '/music/$id.flac',
+                  scannedAt: DateTime(2026, 11, 16),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    final tabs = find.byType(TabBar);
+    expect(tester.widget<TabBar>(tabs).isScrollable, isTrue);
+    expect(
+      find.descendant(of: tabs, matching: find.byType(Tab)),
+      findsNWidgets(6),
+    );
+    final genresTab = find.descendant(
+      of: tabs,
+      matching: find.text(l10n.libraryGenres),
+    );
+    await tester.ensureVisible(genresTab);
+    await tester.pump();
+    await tester.tap(genresTab);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(QueueTab)),
+    );
+    expect(container.read(settingsProvider).historyFilterMode, 'genres');
+    expect(find.text('Rock'), findsOneWidget);
+    expect(find.text(l10n.tracksCount(2)), findsOneWidget);
+
+    await tester.tap(find.text('Rock'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(LibraryMixScreen), findsOneWidget);
+    expect(find.text('Rock song a'), findsOneWidget);
+    expect(find.text('Rock song b'), findsOneWidget);
+    await pageBack(tester);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    // The last tab is still reachable at phone width.
+    final foldersTab = find.descendant(
+      of: tabs,
+      matching: find.text(l10n.libraryFolders),
+    );
+    await tester.ensureVisible(foldersTab);
+    await tester.pump();
+    await tester.tap(foldersTab);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(LibraryDirectoryView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the Genres tab explains an empty Library', (tester) async {
+    await pumpLibrary(tester);
+    final l10n = l10nOf(tester);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.libraryGenres),
+      ),
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    // The mocked database has no songs.
+    expect(find.text(l10n.libraryGenresEmpty), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the pager leaves sideways swipes to song rows while they '
+      'swipe to queue', (tester) async {
+    await pumpLibrary(
+      tester,
+      overrides: [
+        // Songs sit beside the folders on the Folders page.
+        libraryDirectoryIndexProvider.overrideWith(
+          (ref) async => LibraryDirectoryIndex.build([
+            for (final song in ['a', 'b'])
+              LibraryDirectoryEntry(
+                source: 'downloaded',
+                id: song,
+                path: '/storage/emulated/0/Music/$song.flac',
+              ),
+          ]),
+        ),
+        libraryDirectoryItemsLoaderProvider.overrideWithValue(
+          (tracks) async => const [],
+        ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(QueueTab)),
+    );
+    ScrollPhysics? pagerPhysics() => tester
+        .widget<PageView>(
+          find.descendant(
+            of: find.byType(QueueTab),
+            matching: find.byType(PageView),
+          ),
+        )
+        .physics;
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> openTab(String label) async {
+      final tab = find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(label),
+      );
+      await tester.ensureVisible(tab);
+      await tester.pump();
+      await tester.tap(tab);
+      await settle();
+    }
+
+    expect(container.read(settingsProvider).swipeToQueue, isTrue);
+    expect(pagerPhysics(), isA<NeverScrollableScrollPhysics>());
+
+    // A grid of songs has no rows to swipe, so the pager swipes.
+    container.read(settingsProvider.notifier).setHistoryViewMode('grid');
+    await tester.pump();
+    expect(pagerPhysics(), isA<ClampingScrollPhysics>());
+    container.read(settingsProvider.notifier).setHistoryViewMode('list');
+    await tester.pump();
+    expect(pagerPhysics(), isA<NeverScrollableScrollPhysics>());
+
+    // So does a page of collections, and a drag from it lands on the songs.
+    await openTab(l10n.historyFilterAlbums);
+    expect(pagerPhysics(), isA<ClampingScrollPhysics>());
+    final pager = find.descendant(
+      of: find.byType(QueueTab),
+      matching: find.byType(PageView),
+    );
+    await tester.fling(pager, const Offset(600, 0), 2000);
+    await settle();
+    expect(tester.widget<PageView>(pager).controller!.page, 0);
+    expect(pagerPhysics(), isA<NeverScrollableScrollPhysics>());
+
+    // The tabs still change pages, and Folders lists song rows.
+    await openTab(l10n.libraryFolders);
+    expect(find.byType(LibraryDirectoryView), findsOneWidget);
+    expect(pagerPhysics(), isA<NeverScrollableScrollPhysics>());
+
+    // With the setting off the pager swipes as before.
+    container.read(settingsProvider.notifier).setSwipeToQueue(false);
+    await tester.pump();
+    expect(pagerPhysics(), isA<ClampingScrollPhysics>());
+  });
+
+  testWidgets('the Folders page swipes while it lists folders only', (
+    tester,
+  ) async {
+    await pumpLibrary(
+      tester,
+      overrides: [
+        libraryDirectoryIndexProvider.overrideWith(
+          (ref) async => LibraryDirectoryIndex.build([
+            for (final album in ['One', 'Two'])
+              LibraryDirectoryEntry(
+                source: 'downloaded',
+                id: album,
+                path: '/storage/emulated/0/Music/$album/song.flac',
+              ),
+          ]),
+        ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    final tab = find.descendant(
+      of: find.byType(TabBar),
+      matching: find.text(l10n.libraryFolders),
+    );
+    await tester.ensureVisible(tab);
+    await tester.pump();
+    await tester.tap(tab);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(LibraryDirectoryView), findsOneWidget);
+    final pager = find.descendant(
+      of: find.byType(QueueTab),
+      matching: find.byType(PageView),
+    );
+    expect(
+      tester.widget<PageView>(pager).physics,
+      isA<ClampingScrollPhysics>(),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('a searched song plays on into the Songs list in its sort '
+        'and filters (Mornye: $mornye)', (tester) async {
+      UnifiedLibraryItem song(String id) => UnifiedLibraryItem.fromLocalLibrary(
+        LocalLibraryItem(
+          id: id,
+          trackName: 'Track $id',
+          artistName: 'Artist',
+          albumName: 'Album',
+          filePath: '/music/$id.flac',
+          scannedAt: DateTime(2026),
+        ),
+      );
+      final lists = <LibrarySongListRequest>[];
+      final player = LibraryPlaybackRecorder();
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        overrides: [
+          playbackProvider.overrideWith(() => player),
+          ...emptyLibraryLyrics,
+          librarySearchProvider.overrideWith(
+            (ref, request) async => request.kind == LibrarySearchKind.songs
+                ? [
+                    const LibrarySearchHit(
+                      kind: LibrarySearchKind.songs,
+                      id: 'b',
+                      title: 'Track b',
+                      source: 'local',
+                    ),
+                  ]
+                : [],
+          ),
+          librarySearchTrackProvider.overrideWith(
+            (ref, key) async => song(key.id),
+          ),
+          librarySongListProvider.overrideWith((ref, request) async {
+            lists.add(request);
+            return [
+              for (final id in ['a', 'b', 'c']) libraryPlaybackSong(song(id)),
+            ];
+          }),
+        ],
+      );
+      final l10n = l10nOf(tester);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(QueueTab)),
+      );
+      container.read(settingsProvider.notifier).setHistorySortMode('oldest');
+      await tester.tap(find.text(l10n.libraryFilterTitle).hitTestable());
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.tap(find.text(l10n.libraryFilterQualityHiRes));
+      await tester.ensureVisible(find.text(l10n.libraryFilterApply));
+      await tester.tap(find.text(l10n.libraryFilterApply));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AppSearchField),
+          matching: find.byType(EditableText),
+        ),
+        'Track',
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('Track b'), findsOneWidget);
+      expect(lists, isEmpty);
+      // A tap on the song plays it, as its Play button did.
+      await tester.tap(find.text('Track b').hitTestable());
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(lists, [
+        (
+          filterMode: 'all',
+          sortMode: 'oldest',
+          source: null,
+          quality: 'hires',
+          format: null,
+          metadata: null,
+          includeLocal: container.read(settingsProvider).localLibraryEnabled,
+        ),
+      ]);
+      expect(player.queues, [
+        ['/music/a.flac', '/music/b.flac', '/music/c.flac'],
+      ]);
+      expect(player.starts, [1]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final mornye in [false, true]) {
+    testWidgets('an unsearched song plays on into the loaded Songs list '
+        '(Mornye: $mornye)', (tester) async {
+      final lists = <LibrarySongListRequest>[];
+      final player = LibraryPlaybackRecorder();
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        dates: [DateTime(2026, 1, 12), DateTime(2026, 1, 11), DateTime(2026)],
+        overrides: [
+          playbackProvider.overrideWith(() => player),
+          librarySongListProvider.overrideWith((ref, request) async {
+            lists.add(request);
+            return const [];
+          }),
+        ],
+      );
+      // A tap on the song plays it, as its Play button did.
+      await tester.tap(find.text('Song 1').hitTestable());
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(lists, isEmpty);
+      expect(player.queues, [
+        ['/music/song-0.flac', '/music/song-1.flac', '/music/song-2.flac'],
+      ]);
+      expect(player.starts, [1]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Mornye keeps its filter button', (tester) async {
+    await pumpLibrary(tester, mornye: true);
+    final l10n = l10nOf(tester);
+
+    expect(find.byType(M3EButtonGroup), findsNothing);
+    expect(find.text(l10n.libraryFilterTitle), findsOneWidget);
+  });
+
+  for (final mornye in [false, true]) {
+    testWidgets('an empty Playlists page offers Create playlist '
+        '(Mornye: $mornye)', (tester) async {
+      await pumpLibrary(tester, mornye: mornye, librarySection: 'playlists');
+      final l10n = l10nOf(tester);
+
+      expect(find.text(l10n.collectionNoPlaylistsYet), findsOneWidget);
+      expect(
+        find.text(l10n.collectionCreatePlaylist).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.mornyeSearch), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a Mornye computer searches Playlists from the toolbar', (
+    tester,
+  ) async {
+    await pumpLibrary(
+      tester,
+      desktop: true,
+      mornye: true,
+      librarySection: 'playlists',
+    );
+    final l10n = l10nOf(tester);
+    // One short field named after the page, and no bar across it.
+    final field = find.byType(AppSearchField);
+    expect(field, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('library-toolbar-search')),
+      findsOneWidget,
+    );
+    expect(tester.getSize(field).width, 220);
+    expect(tester.getSize(field).height, AppSearchField.compactHeight);
+    expect(find.text(l10n.libraryFindIn(l10n.searchPlaylists)), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a Mornye computer sets playlists in the album grid', (
+    tester,
+  ) async {
+    final now = DateTime(2026);
+    await pumpLibrary(
+      tester,
+      desktop: true,
+      mornye: true,
+      librarySection: 'playlists',
+      playlists: [
+        for (final name in ['First list', 'Second list'])
+          UserPlaylistCollection(
+            id: name,
+            name: name,
+            createdAt: now,
+            updatedAt: now,
+            tracks: const [],
+          ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    // No count row or text button: Create playlist is a toolbar button.
+    expect(find.text(l10n.queuePlaylistCount(2)), findsNothing);
+    expect(find.text(l10n.collectionCreatePlaylist), findsNothing);
+    expect(
+      find.byKey(const ValueKey('playlists-toolbar-create')),
+      findsOneWidget,
+    );
+    // Tiles keep the album grid's margin, gap and 13 pt captions.
+    final first = tester.getTopLeft(
+      find.byKey(const ValueKey('plgrid_First list')),
+    );
+    final second = tester.getTopLeft(
+      find.byKey(const ValueKey('plgrid_Second list')),
+    );
+    final width = tester
+        .getSize(find.byKey(const ValueKey('plgrid_First list')))
+        .width;
+    expect(first.dx, DesktopAlbumGrid.edge);
+    expect(
+      second.dx - first.dx - width,
+      moreOrLessEquals(DesktopAlbumGrid.spacing),
+    );
+    expect(tester.widget<Text>(find.text('First list')).style?.fontSize, 13);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a Mornye computer keeps Loved with the playlists, not on Songs',
+    (tester) async {
+      final now = DateTime(2026);
+      final loved = [
+        CollectionTrackEntry(
+          key: 'example:1',
+          addedAt: now,
+          track: Track(
+            id: 'example:1',
+            name: 'Loved song',
+            artistName: 'Example Artist',
+            albumName: 'Example Album',
+            duration: 180,
+            source: 'example',
+          ),
+        ),
+      ];
+      await pumpLibrary(
+        tester,
+        desktop: true,
+        mornye: true,
+        librarySection: 'playlists',
+        loved: loved,
+      );
+      final l10n = l10nOf(tester);
+      expect(
+        find.byKey(const ValueKey('plgrid_special_loved')),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.collectionLoved), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await pumpLibrary(
+        tester,
+        desktop: true,
+        mornye: true,
+        librarySection: 'songs',
+        loved: loved,
+      );
+      // The Songs table lists songs alone.
+      expect(find.text(l10n.collectionLoved), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Material counts Loved with the playlists it leads', (
+    tester,
+  ) async {
+    final now = DateTime(2026);
+    await pumpLibrary(
+      tester,
+      loved: [
+        for (var i = 0; i < 2; i++)
+          CollectionTrackEntry(
+            key: 'example:$i',
+            addedAt: now,
+            track: Track(
+              id: 'example:$i',
+              name: 'Loved song $i',
+              artistName: 'Example Artist',
+              albumName: 'Example Album',
+              duration: 180,
+              source: 'example',
+            ),
+          ),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.searchPlaylists),
+      ),
+    );
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    // One tile, Loved with its two songs; no "0 playlists" above it.
+    expect(find.text(l10n.itemCount(1)), findsOneWidget);
+    expect(find.text(l10n.collectionPlaylistTracks(2)), findsOneWidget);
+    expect(find.text(l10n.queuePlaylistCount(0)), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Singles with no singles shows no empty track row', (
+    tester,
+  ) async {
+    await pumpLibrary(tester, dates: const [], withQueueItem: false);
+    final l10n = l10nOf(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.historyFilterAlbums),
+      ),
+    );
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.tap(find.text(l10n.historyFilterSingles).hitTestable());
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.text(l10n.queueEmptySingles), findsOneWidget);
+    expect(find.text(l10n.queueTrackCount(0)), findsNothing);
+    expect(find.text(l10n.libraryFilterTitle), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the Genres tab offers Retry when it cannot load', (
+    tester,
+  ) async {
+    var attempts = 0;
+    await pumpLibrary(
+      tester,
+      overrides: [
+        libraryGenresProvider.overrideWith((ref) async {
+          attempts++;
+          if (attempts == 1) throw StateError('unreadable index');
+          return const <LibraryBrowseEntry>[];
+        }),
+      ],
+    );
+    final l10n = l10nOf(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text(l10n.libraryGenres),
+      ),
+    );
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text(l10n.libraryGenresLoadFailed), findsOneWidget);
+    expect(find.text(l10n.libraryGenresEmpty), findsNothing);
+
+    await tester.tap(find.text(l10n.dialogRetry).hitTestable());
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(attempts, 2);
+    expect(find.text(l10n.libraryGenresEmpty), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  const localLibrarySettings = AppSettings(
+    defaultLibraryView: 'all',
+    historyViewMode: 'list',
+    listeningStatisticsEnabled: false,
+    localLibraryEnabled: true,
+  );
+
+  for (final mornye in [false, true]) {
+    testWidgets('an empty Library shows a running first scan '
+        '(Mornye: $mornye)', (tester) async {
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        dates: const [],
+        withQueueItem: false,
+        settings: localLibrarySettings,
+        local: LocalLibraryState(
+          isScanning: true,
+          scanTotalFiles: 200,
+          scanProgress: 40,
+        ),
+      );
+      final l10n = l10nOf(tester);
+
+      expect(find.text(l10n.libraryScanning), findsOneWidget);
+      expect(find.text(l10n.libraryScanProgress('40', 200)), findsOneWidget);
+      expect(find.text(l10n.queueEmptyHistory), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an empty Library after a failed scan points to the Library '
+        'settings (Mornye: $mornye)', (tester) async {
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        dates: const [],
+        withQueueItem: false,
+        settings: localLibrarySettings,
+        local: LocalLibraryState(
+          sources: const [
+            LocalLibrarySource(
+              id: 'music',
+              path: '/music',
+              displayName: 'Music',
+              lastScanError: 'Folder is not readable',
+            ),
+          ],
+        ),
+      );
+      final l10n = l10nOf(tester);
+
+      expect(find.text(l10n.libraryScanFailedEmpty), findsOneWidget);
+      expect(find.text(l10n.libraryOpenSettings).hitTestable(), findsOneWidget);
+      expect(find.text(l10n.queueEmptyHistory), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('month headers are start-aligned text headers', (tester) async {
+    final now = DateTime.now();
+    await pumpLibrary(tester, dates: [DateTime(2020, 1, 10), now]);
+    final handle = tester.ensureSemantics();
+    final colors = Theme.of(tester.element(find.byType(QueueTab))).colorScheme;
+
+    for (final label in [DateFormat.yMMMM('en').format(now), 'January 2020']) {
+      final header = find.text(label);
+      expect(tester.widget<Text>(header).style?.color, colors.primary);
+      final band = find
+          .ancestor(of: header, matching: find.byType(ColoredBox))
+          .first;
+      expect(
+        tester.getRect(header).left,
+        moreOrLessEquals(tester.getRect(band).left + 20),
+      );
+      expect(tester.getSemantics(header), isSemantics(isHeader: true));
+    }
+    handle.dispose();
+  });
+
+  testWidgets('a rebuild with unchanged rows reuses the month sections', (
+    tester,
+  ) async {
+    await pumpLibrary(
+      tester,
+      dates: [
+        for (var day = 1; day <= 6; day++) DateTime(2026, 3, day),
+        DateTime(2025, 12, 24),
+      ],
+    );
+    final sectionList = find.byWidgetPredicate(
+      (widget) => widget.runtimeType.toString() == '_LibrarySectionList',
+    );
+    // Read the private list's sections without adding a test hook.
+    List<Object?> sections() =>
+        // ignore: avoid_dynamic_calls
+        (tester.widget(sectionList) as dynamic).sections as List<Object?>;
+    final widgetBefore = tester.widget(sectionList);
+    final before = sections();
+    expect(before, hasLength(2));
+
+    // Badge text is display-only: the Library rebuilds with the same rows.
+    ProviderScope.containerOf(tester.element(find.byType(QueueTab)))
+        .read(settingsProvider.notifier)
+        .setLibraryQualityLabelMode(AppSettings.libraryQualityLabelFileFormat);
+    await tester.pump();
+
+    expect(tester.widget(sectionList), isNot(same(widgetBefore)));
+    expect(sections(), same(before));
+  });
+
+  for (final (mornye, desktop) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets('Filters offer each Library folder and the search follows '
+        'the one chosen (Mornye: $mornye, desktop: $desktop)', (tester) async {
+      final searches = <LibrarySearchRequest>[];
+      final browses = <LibraryBrowseRequest>[];
+      await pumpLibrary(
+        tester,
+        mornye: mornye,
+        desktop: desktop,
+        settings: const AppSettings(
+          defaultLibraryView: 'all',
+          historyViewMode: 'list',
+          listeningStatisticsEnabled: false,
+          localLibraryEnabled: true,
+        ),
+        local: LocalLibraryState(
+          sources: const [
+            LocalLibrarySource(
+              id: 'studio',
+              path: '/music/studio',
+              displayName: 'Studio',
+            ),
+            LocalLibrarySource(
+              id: 'shelf',
+              path: 'network://shelf/music',
+              displayName: 'Shelf',
+              available: false,
+            ),
+          ],
+        ),
+        overrides: [
+          ...emptyLibraryLyrics,
+          librarySearchProvider.overrideWith((ref, request) async {
+            searches.add(request);
+            return [];
+          }),
+          libraryTypoSearchProvider.overrideWith((ref, request) async => []),
+          libraryBrowsePageLoaderProvider.overrideWithValue((page) async {
+            browses.add(page.browse);
+            return const LibraryBrowsePage([
+              LibraryBrowseEntry(
+                source: 'local',
+                key: 'studio artist',
+                name: 'Studio Artist',
+                artist: 'Studio Artist',
+                samplePath: '',
+                trackCount: 2,
+              ),
+            ]);
+          }),
+        ],
+      );
+      final l10n = l10nOf(tester);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(QueueTab)),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      await tester.tap(
+        desktop
+            ? findByTooltip(l10n.libraryFilterTitle).hitTestable()
+            : find.text(l10n.libraryFilterTitle).hitTestable(),
+      );
+      await settle();
+      final away = l10n.librarySourceUnavailable('Shelf');
+      if (desktop) {
+        await tester.tap(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is SettingsFormPopUp &&
+                widget.semanticLabel == l10n.libraryFilterSource,
+          ),
+        );
+        await settle();
+        expect(find.text(l10n.librarySourceAll), findsWidgets);
+        expect(find.text(away), findsOneWidget);
+        await tester.tap(find.text('Studio').last);
+      } else {
+        Finder chip(String label) => find.widgetWithText(AppChoiceChip, label);
+        expect(chip(l10n.librarySourceAll), findsOneWidget);
+        expect(chip(l10n.libraryFilterDownloaded), findsOneWidget);
+        expect(chip(l10n.libraryFilterLocal), findsOneWidget);
+        // The folder that is away is listed and cannot be chosen.
+        await tester.tap(chip(away));
+        await tester.pump();
+        await tester.tap(chip('Studio'));
+      }
+      await settle();
+      await tester.ensureVisible(find.text(l10n.libraryFilterApply));
+      await tester.tap(find.text(l10n.libraryFilterApply));
+      await settle();
+      expect(container.read(librarySourceProvider), 'folder:studio');
+
+      if (!mornye) {
+        // Artists has no Filters button: it follows and says so.
+        await tester.tap(find.text(l10n.searchArtists).hitTestable());
+        await settle();
+        expect(browses.last.artists, isTrue);
+        expect(browses.last.source, 'folder:studio');
+        expect(find.text(l10n.librarySourceShowing('Studio')), findsOneWidget);
+      }
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AppSearchField),
+          matching: find.byType(EditableText),
+        ),
+        'Track',
+      );
+      await settle();
+      expect(searches, isNotEmpty);
+      expect(
+        searches.every((request) => request.source == 'folder:studio'),
+        isTrue,
+      );
+      expect(find.text(l10n.librarySourceShowing('Studio')), findsOneWidget);
+
+      // The note gives the whole Library back, to the search as well.
+      searches.clear();
+      await tester.tap(find.text(l10n.librarySourceShowAll));
+      await settle();
+      expect(container.read(librarySourceProvider), isNull);
+      expect(searches, isNotEmpty);
+      expect(searches.every((request) => request.source == null), isTrue);
+      expect(find.byKey(const ValueKey('library-source-note')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
