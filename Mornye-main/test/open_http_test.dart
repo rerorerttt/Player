@@ -269,11 +269,18 @@ void main() {
   });
 
   test('does not forward credentials across a port redirect', () async {
-    String? redirectedRequest;
-    final destination = await raw((socket, request) async {
-      redirectedRequest = request;
-      socket.add(latin1.encode('HTTP/1.1 204 No Content\\r\\nContent-Length: 0\\r\\n\\r\\n'));
-      await socket.close();
+    String? authorization;
+    String? cookie;
+    String? proxyAuthorization;
+    String? trace;
+    final destination = await serve((request) {
+      authorization = request.headers.value(HttpHeaders.authorizationHeader);
+      cookie = request.headers.value(HttpHeaders.cookieHeader);
+      proxyAuthorization = request.headers.value('proxy-authorization');
+      trace = request.headers.value('x-trace');
+      request.response
+        ..statusCode = 204
+        ..contentLength = 0;
     });
     final source = await serve((request) {
       request.response
@@ -290,10 +297,10 @@ void main() {
       },
     );
     expect(response.statusCode, 204);
-    final request = redirectedRequest!;
-    expect(request.toLowerCase(), isNot(contains('authorization:')));
-    expect(request.toLowerCase(), isNot(contains('cookie:')));
-    expect(request.toLowerCase(), contains('x-trace: keep'));
+    expect(authorization, isNull);
+    expect(cookie, isNull);
+    expect(proxyAuthorization, isNull);
+    expect(trace, 'keep');
   });
 
   test('rejects redirects outside an explicit host allowlist', () async {

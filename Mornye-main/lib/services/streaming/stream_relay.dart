@@ -567,6 +567,9 @@ sealed class _Session {
   final String token;
   final pipes = <_Pipe>{};
 
+  Map<String, String> get headers => const {};
+  Set<String>? get allowedHosts => null;
+
   void close() {
     for (final pipe in pipes.toList()) {
       pipe.end();

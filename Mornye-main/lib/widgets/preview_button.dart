@@ -5,7 +5,6 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
-import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/playable_media.dart';
@@ -27,6 +26,8 @@ class PreviewButton extends ConsumerWidget {
 
   /// Called when a press starts this song's preview, not when it stops it.
   final VoidCallback? onPreview;
+  final List<Track>? queue;
+  final int queueIndex;
 
   const PreviewButton({
     super.key,
@@ -35,6 +36,8 @@ class PreviewButton extends ConsumerWidget {
     this.dense = false,
     this.overArtwork = false,
     this.onPreview,
+    this.queue,
+    this.queueIndex = 0,
   });
 
   BoxConstraints get _constraints => dense
