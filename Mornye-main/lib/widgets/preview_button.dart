@@ -5,6 +5,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
+import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/preview_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/playable_media.dart';
@@ -45,7 +46,8 @@ class PreviewButton extends ConsumerWidget {
       : null;
 
   Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
-    if (isQobuzStreamTrack(track)) {
+    if (isQobuzStreamTrack(track) &&
+        ref.read(settingsProvider).playerMode == 'internal') {
       final items = queue ?? [track];
       final index = queue == null ? 0 : queueIndex;
       await ref
@@ -127,7 +129,9 @@ class PreviewButton extends ConsumerWidget {
 
     // Qobuz has a full-track stream source, so its play control must not
     // route through the short preview URL (or disappear when no preview exists).
-    if (isQobuzStreamTrack(track)) {
+    if (isQobuzStreamTrack(track) &&
+        ref.watch(settingsProvider.select((settings) => settings.playerMode)) ==
+            'internal') {
       if (filled) {
         return AppIconButton.filled(
           icon: const Icon(Icons.play_arrow),
