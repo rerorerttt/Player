@@ -290,7 +290,7 @@ void main() {
       },
     );
     expect(response.statusCode, 204);
-    final request = await redirectedRequest!.toString();
+    final request = redirectedRequest!;
     expect(request.toLowerCase(), isNot(contains('authorization:')));
     expect(request.toLowerCase(), isNot(contains('cookie:')));
     expect(request.toLowerCase(), contains('x-trace: keep'));
