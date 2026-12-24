@@ -296,6 +296,27 @@ void main() {
     expect(request.toLowerCase(), contains('x-trace: keep'));
   });
 
+  test('rejects redirects outside an explicit host allowlist', () async {
+    final server = await serve((request) {
+      request.response
+        ..statusCode = 302
+        ..headers.set('location', 'http://example.invalid/target');
+    });
+    await expectLater(
+      OpenHttp().get(
+        local(server.port, '/start'),
+        allowedHosts: const {'127.0.0.1'},
+      ),
+      throwsA(
+        isA<OpenHttpException>().having(
+          (error) => error.kind,
+          'kind',
+          OpenHttpFailure.badResponse,
+        ),
+      ),
+    );
+  });
+
   test('gives up past the redirect limit', () async {
     var requests = 0;
     final server = await serve((request) {

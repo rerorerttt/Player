@@ -189,6 +189,19 @@ class RelayStreamGateway implements StreamGateway {
         (uri.scheme != 'http' && uri.scheme != 'https')) {
       throw StateError('Qobuz returned an invalid audio stream');
     }
+    const allowedHosts = {
+      'api.zarz.moe',
+      'www.qobuz.com',
+      'qobuz.com',
+      'play.qobuz.com',
+      'open.qobuz.com',
+      'static.qobuz.com',
+      'streaming-qobuz-std.akamaized.net',
+      'streaming.qobuz.com',
+    };
+    if (!allowedHosts.contains(uri.host.toLowerCase())) {
+      throw StateError('Qobuz returned a stream outside its permitted hosts');
+    }
     final rawHeaders = response['stream_headers'];
     final headers = <String, String>{};
     if (rawHeaders is Map) {
@@ -198,7 +211,14 @@ class RelayStreamGateway implements StreamGateway {
         if (key.isNotEmpty && value.isNotEmpty) headers[key] = value;
       }
     }
-    return (await _relay.openFile(media.id, uri, headers: headers)).toString();
+    return (
+      await _relay.openFile(
+        media.id,
+        uri,
+        headers: headers,
+        allowedHosts: allowedHosts,
+      )
+    ).toString();
   }
 
   @override

@@ -70,9 +70,10 @@ class StreamRelay {
     String mediaId,
     Uri url, {
     Map<String, String> headers = const {},
+    Set<String>? allowedHosts,
   }) async {
     await close(mediaId);
-    final session = _FileSession(mediaId, _token(), url, headers);
+    final session = _FileSession(mediaId, _token(), url, headers, allowedHosts);
     _add(session);
     return _local(session, 'file.${_extensionOf(url) ?? 'audio'}');
   }
@@ -375,6 +376,7 @@ class StreamRelay {
           request.method,
           url,
           headers: headers,
+          allowedHosts: session.allowedHosts,
           timeout: upstreamTimeout,
         );
       } on OpenHttpException {
@@ -582,8 +584,13 @@ class _LiveSession extends _Session {
 }
 
 class _FileSession extends _Session {
-  _FileSession(super.mediaId, super.token, this.url, Map<String, String> headers)
-    : headers = Map.unmodifiable({
+  _FileSession(
+    super.mediaId,
+    super.token,
+    this.url,
+    Map<String, String> headers,
+    Set<String>? allowedHosts,
+  ) : headers = Map.unmodifiable({
         for (final entry in headers.entries)
           if (!const {
             'host',
@@ -595,10 +602,16 @@ class _FileSession extends _Session {
             'accept-encoding',
           }.contains(entry.key.toLowerCase()))
             entry.key: entry.value,
-      });
+      }),
+      allowedHosts = allowedHosts == null
+          ? null
+          : Set.unmodifiable(
+              allowedHosts.map((host) => host.toLowerCase()),
+            );
 
   final Uri url;
   final Map<String, String> headers;
+  final Set<String>? allowedHosts;
 }
 
 class _HlsSession extends _Session {

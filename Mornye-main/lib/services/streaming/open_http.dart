@@ -257,12 +257,21 @@ class OpenHttp {
     String method,
     Uri url, {
     Map<String, String> headers = const {},
+    Set<String>? allowedHosts,
     int maxRedirects = 8,
     Duration timeout = defaultTimeout,
     Duration? idleTimeout,
   }) async {
     if (!_isWebUrl(url)) {
       throw ArgumentError.value(url, 'url', 'needs an http or https URL');
+    }
+    if (allowedHosts != null &&
+        !allowedHosts.contains(url.host.toLowerCase())) {
+      throw OpenHttpException(
+        OpenHttpFailure.badResponse,
+        url: url,
+        message: 'host is outside the permitted list',
+      );
     }
     var current = url.removeFragment();
     var verb = method.toUpperCase();
@@ -297,6 +306,15 @@ class OpenHttp {
           url: current,
           statusCode: response.statusCode,
           message: 'unusable redirect',
+        );
+      }
+      if (allowedHosts != null &&
+          !allowedHosts.contains(next.host.toLowerCase())) {
+        throw OpenHttpException(
+          OpenHttpFailure.badResponse,
+          url: current,
+          statusCode: response.statusCode,
+          message: 'redirect host is outside the permitted list',
         );
       }
       if (response.statusCode == 303 && verb != 'HEAD') verb = 'GET';
