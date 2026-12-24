@@ -76,8 +76,8 @@ Future<List<PlayableMedia>> resolveCollectionTrackFiles(
   final paths = await playback.resolveTrackFilePaths(tracks);
   return [
     for (var index = 0; index < tracks.length; index++)
-      if (paths[index] case final path?)
-        if (path.isNotEmpty) playableFromTrack(tracks[index], path)
+      if (paths[index] != null && paths[index]!.isNotEmpty)
+        playableFromTrack(tracks[index], paths[index]!)
       else if (isQobuzStreamTrack(tracks[index]))
         playableFromQobuzTrack(tracks[index]),
   ];

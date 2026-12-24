@@ -583,7 +583,19 @@ class _LiveSession extends _Session {
 
 class _FileSession extends _Session {
   _FileSession(super.mediaId, super.token, this.url, Map<String, String> headers)
-    : headers = Map.unmodifiable(headers);
+    : headers = Map.unmodifiable({
+        for (final entry in headers.entries)
+          if (!const {
+            'host',
+            'connection',
+            'content-length',
+            'transfer-encoding',
+            'range',
+            'if-range',
+            'accept-encoding',
+          }.contains(entry.key.toLowerCase()))
+            entry.key: entry.value,
+      });
 
   final Uri url;
   final Map<String, String> headers;

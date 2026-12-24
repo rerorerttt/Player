@@ -20,11 +20,18 @@ pub(super) fn register<'js>(
         "legacyQuality",
         Function::new(ctx.clone(), move |path: String| {
             let check = || quality_control.check().map_err(|error| error.to_string());
+            if path.starts_with("mornye-stream://") {
+                return json!({
+                    "bitDepth":0,
+                    "sampleRate":0,
+                    "totalSamples":0,
+                    "duration":0,
+                    "codec":""
+                })
+                .to_string();
+            }
             let result = (|| {
                 check()?;
-                if path.starts_with("mornye-stream://") {
-                    return Ok(json!({"duration":0}));
-                }
                 let files = quality_files.as_ref().ok_or("file access unavailable")?;
                 let path = files.resolve_legacy(&path)?;
                 let mut file = path
