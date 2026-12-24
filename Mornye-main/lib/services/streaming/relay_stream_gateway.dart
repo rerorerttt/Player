@@ -188,7 +188,7 @@ class RelayStreamGateway implements StreamGateway {
     if (uri == null || uri.host.isEmpty || uri.scheme != 'https') {
       throw StateError('Qobuz returned an invalid audio stream');
     }
-    const allowedHosts = {
+    const qobuzAllowedHosts = {
       'api.zarz.moe',
       'www.qobuz.com',
       'qobuz.com',
@@ -198,9 +198,13 @@ class RelayStreamGateway implements StreamGateway {
       'streaming-qobuz-std.akamaized.net',
       'streaming.qobuz.com',
     };
-    if (!allowedHosts.contains(uri.host.toLowerCase())) {
-      throw StateError('Qobuz returned a stream outside its permitted hosts');
-    }
+    // The extension host already validated the initial URL against the
+    // extension's manifest and any granted custom endpoint. Keep that origin
+    // plus the manifest's known Qobuz redirect hosts for subsequent requests.
+    final allowedHosts = {
+      ...qobuzAllowedHosts,
+      uri.host.toLowerCase(),
+    };
     final rawHeaders = response['stream_headers'];
     final headers = <String, String>{};
     if (rawHeaders is Map) {
