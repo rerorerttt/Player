@@ -85,9 +85,7 @@ pub fn probe_quality_with_size(
 ) -> Result<AudioQuality, String> {
     let primary_error = match probe_quality(file, check) {
         Ok(quality)
-            if quality.duration > 0
-                && quality.sample_rate > 0
-                && quality.total_samples > 0 =>
+            if quality.duration > 0 && quality.sample_rate > 0 =>
         {
             return Ok(quality);
         }
