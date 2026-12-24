@@ -145,7 +145,7 @@ class TrackListTile extends ConsumerWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          PreviewButton(track: track),
+          PreviewButton(track: track, queue: queue, queueIndex: queueIndex),
           TrackCollectionQuickActions(
             track: track,
             hasLocalPlaybackCandidate: hasLocalPlaybackCandidate,

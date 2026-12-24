@@ -46,9 +46,11 @@ class PreviewButton extends ConsumerWidget {
 
   Future<void> _onPressed(BuildContext context, WidgetRef ref) async {
     if (isQobuzStreamTrack(track)) {
+      final items = queue ?? [track];
+      final index = queue == null ? 0 : queueIndex;
       await ref
           .read(playbackProvider.notifier)
-          .playTrackList([track]);
+          .playTrackList(items, startIndex: index);
       return;
     }
     if (!ref.read(previewPlayerProvider).isActiveUrl(track.previewUrl)) {
