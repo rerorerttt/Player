@@ -89,6 +89,7 @@ fn probe_stream_quality(
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0)
     };
+    drop(header);
 
     // Only read a bounded prefix. HttpStream drops the remaining response body
     // when it leaves scope, so a server ignoring Range cannot download a track.
