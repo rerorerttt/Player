@@ -1,0 +1,177 @@
+{
+  "name": "apple-music",
+  "displayName": "Apple Music",
+  "version": "1.5.9",
+  "description": "Apple Music search, metadata and lyrics, with lossless, Dolby and AAC downloads.",
+  "homepage": "https://github.com/zarzet/SpotiFLAC-Mobile",
+  "type": [
+    "metadata_provider",
+    "lyrics_provider",
+    "download_provider"
+  ],
+  "minAppVersion": "5.3.0",
+  "requiredRuntimeFeatures": [
+    "signedSession@3",
+    "sessionGrant@1",
+    "preparedContext@1"
+  ],
+  "signedSession": {
+    "namespace": "zarz-v2",
+    "baseUrl": "https://api.zarz.moe/v2",
+    "appVersion": "apple-music@1.5.2",
+    "platform": "extension",
+    "schemeLabel": "ZARZ-HMAC-V1",
+    "headerPrefix": "X-Zarz-",
+    "timeWindowSeconds": 300,
+    "endpoints": {
+      "bootstrap": "/bootstrap",
+      "challenge": "/challenge",
+      "exchange": "/session/exchange",
+      "refresh": "/session/refresh"
+    }
+  },
+  "skipMetadataEnrichment": false,
+  "permissions": {
+    "network": [
+      "api.zarz.moe",
+      "media.zarz.moe",
+      "music.apple.com",
+      "amp-api.music.apple.com",
+      "*.mzstatic.com"
+    ],
+    "storage": true,
+    "file": true
+  },
+  "qualityOptions": [
+    {
+      "id": "ALAC_LOSSLESS",
+      "label": "ALAC Lossless (Beta)",
+      "description": "Apple Lossless, still in testing",
+      "kind": "lossless"
+    },
+    {
+      "id": "DOLBY_ATMOS",
+      "label": "Dolby Atmos",
+      "description": "Immersive spatial audio",
+      "kind": "spatial"
+    },
+    {
+      "id": "DOLBY_DIGITAL",
+      "label": "Dolby Digital (AC-3)",
+      "description": "Surround sound",
+      "kind": "spatial"
+    },
+    {
+      "id": "AAC_256",
+      "label": "AAC 256 kbps",
+      "description": "AAC audio at 256 kbps",
+      "kind": "lossy"
+    }
+  ],
+  "serviceHealth": [
+    {
+      "id": "zarz-api",
+      "label": "Zarz API",
+      "url": "https://api.zarz.moe/v2/health",
+      "method": "GET",
+      "timeoutMs": 4000,
+      "cacheTtlSeconds": 60,
+      "required": true
+    }
+  ],
+  "searchBehavior": {
+    "enabled": true,
+    "placeholder": "Search Apple Music...",
+    "icon": "apple",
+    "thumbnailRatio": "square",
+    "filters": [
+      {
+        "id": "tracks",
+        "label": "Songs",
+        "icon": "music"
+      },
+      {
+        "id": "albums",
+        "label": "Albums",
+        "icon": "album"
+      },
+      {
+        "id": "artists",
+        "label": "Artists",
+        "icon": "artist"
+      },
+      {
+        "id": "playlists",
+        "label": "Playlists",
+        "icon": "playlist"
+      }
+    ]
+  },
+  "urlHandler": {
+    "enabled": true,
+    "patterns": [
+      "music.apple.com"
+    ]
+  },
+  "settings": [
+    {
+      "key": "storefront",
+      "label": "Storefront / Region",
+      "type": "string",
+      "default": "us",
+      "options": ["us", "gb", "jp", "id", "kr", "fr", "de", "it", "es", "in", "br", "mx", "au", "ca"],
+      "description": "Country used for Home recommendations, search, and catalog availability. No VPN is required."
+    },
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "type": "string",
+      "default": "",
+      "description": "Required for lyrics. Get it from browser console on music.apple.com: MusicKit.getInstance().musicUserToken. Needs an active Apple Music subscription."
+    },
+    {
+      "key": "lyricsTranslation",
+      "label": "Lyrics Translation Language",
+      "type": "string",
+      "default": "",
+      "description": "Language code for translated lyrics (e.g. en, zh-Hans, ja, ko, id). Leave empty to disable. Uses Apple Music's built-in translations."
+    },
+    {
+      "key": "lyricsPronunciation",
+      "label": "Lyrics Pronunciation Language",
+      "type": "string",
+      "default": "",
+      "description": "Language code for romanized pronunciation (e.g. ja-Latn for romaji, ko-Latn for Korean). Leave empty to disable."
+    },
+    {
+      "key": "preferExplicit",
+      "label": "Prefer explicit versions",
+      "type": "boolean",
+      "default": true,
+      "description": "When a song has multiple versions, prefer explicit tracks when on and clean tracks when off. If only one version is available, keep it."
+    }
+  ],
+  "capabilities": {
+    "homeFeed": true,
+    "homeFeedRegionSetting": "storefront",
+    "relatedTracks": true,
+    "browseCategories": false,
+    "shareUrlTemplates": {
+      "track": "https://music.apple.com/us/song/{id}",
+      "album": "https://music.apple.com/us/album/{id}",
+      "artist": "https://music.apple.com/us/artist/{id}",
+      "playlist": "https://music.apple.com/us/playlist/{id}"
+    },
+    "networkTimeoutSeconds": 120,
+    "downloadOutputExtension": ".m4a",
+    "downloadTransfer": {
+      "maxAttempts": 2,
+      "initialRetryDelayMs": 500,
+      "maxRetryDelayMs": 2000,
+      "resumePolicy": "validated",
+      "persistentCheckpoint": true,
+      "refreshStreamOnStatus": [401, 403, 404, 410],
+      "maxConcurrentDownloads": 2
+    }
+  }
+}
