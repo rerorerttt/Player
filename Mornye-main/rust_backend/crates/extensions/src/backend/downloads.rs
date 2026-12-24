@@ -905,7 +905,7 @@ impl Backend {
             let capture: Value =
                 serde_json::from_slice(&decoded).map_err(|error| error.to_string())?;
             let stream_url = text(&capture, "url").trim();
-            if !(stream_url.starts_with("https://") || stream_url.starts_with("http://")) {
+            if !stream_url.starts_with("https://") {
                 return Ok(DownloadOutcome::Retry(failure(
                     &manifest.name,
                     "provider returned an invalid stream URL",

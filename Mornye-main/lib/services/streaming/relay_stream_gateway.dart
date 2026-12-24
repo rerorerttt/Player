@@ -156,6 +156,7 @@ class RelayStreamGateway implements StreamGateway {
         albumName: media.album,
         albumArtist: media.albumArtist ?? media.artist,
         coverUrl: media.artUri ?? '',
+        isrc: media.displayMetadata['isrc']?.toString() ?? '',
         trackNumber: media.trackNumber ?? 0,
         discNumber: media.discNumber ?? 0,
         durationMs: media.duration?.inMilliseconds ?? 0,
@@ -184,9 +185,7 @@ class RelayStreamGateway implements StreamGateway {
 
     final streamUrl = response['stream_url']?.toString().trim() ?? '';
     final uri = Uri.tryParse(streamUrl);
-    if (uri == null ||
-        uri.host.isEmpty ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
+    if (uri == null || uri.host.isEmpty || uri.scheme != 'https') {
       throw StateError('Qobuz returned an invalid audio stream');
     }
     const allowedHosts = {
