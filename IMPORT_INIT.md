@@ -1,1 +1,0 @@
-Temporary initialization commit. The repository contents will be replaced by the imported Mornye Extension snapshot.
