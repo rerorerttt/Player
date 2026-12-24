@@ -56,6 +56,7 @@ class DownloadRequestPayload {
   final String lyricsMode;
   final bool useExtensions;
   final bool useFallback;
+  final bool streamOnly;
   final List<String> durationRetryExclude;
   final String storageMode;
   final String safTreeUri;
@@ -126,6 +127,7 @@ class DownloadRequestPayload {
     this.lyricsMode = 'embed',
     this.useExtensions = false,
     this.useFallback = false,
+    this.streamOnly = false,
     this.durationRetryExclude = const [],
     this.storageMode = 'app',
     this.safTreeUri = '',
@@ -201,6 +203,7 @@ class DownloadRequestPayload {
       'lyrics_mode': lyricsMode,
       'use_extensions': useExtensions,
       'use_fallback': useFallback,
+      'stream_only': streamOnly,
       if (durationRetryExclude.isNotEmpty)
         'duration_retry_exclude': durationRetryExclude,
       'storage_mode': storageMode,
@@ -224,6 +227,7 @@ class DownloadRequestPayload {
     bool? useExtensions,
     bool? useFallback,
     List<String>? durationRetryExclude,
+    bool? streamOnly,
   }) {
     return DownloadRequestPayload(
       contractVersion: contractVersion,
@@ -279,6 +283,7 @@ class DownloadRequestPayload {
       lyricsMode: lyricsMode,
       useExtensions: useExtensions ?? this.useExtensions,
       useFallback: useFallback ?? this.useFallback,
+      streamOnly: streamOnly ?? this.streamOnly,
       durationRetryExclude: durationRetryExclude ?? this.durationRetryExclude,
       storageMode: storageMode,
       safTreeUri: safTreeUri,

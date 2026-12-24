@@ -19,6 +19,7 @@ pub struct ProviderDownloadRequest {
     pub output_path: String,
     pub item_id: String,
     pub prepared_context: Option<Map<String, Value>>,
+    pub stream_only: bool,
 }
 
 struct Borrowed<'a> {
@@ -289,6 +290,9 @@ impl ExtensionManager {
             resolution_timeout_ms.min(300_000)
         };
         let mut options = json!({"resolutionTimeoutMs":allowance});
+        if request.stream_only {
+            options["streamOnly"] = Value::Bool(true);
+        }
         if let Some(context) = request
             .prepared_context
             .filter(|context| !context.is_empty())

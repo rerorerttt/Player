@@ -767,7 +767,8 @@ impl Backend {
                 }
             }
         }
-        if !request.allow_quality_variant
+        if !request.stream_only
+            && !request.allow_quality_variant
             && (request.album_folder_template.is_empty()
                 || !album_folder(request, &request.album_name).is_empty())
             && output
@@ -827,6 +828,7 @@ impl Backend {
                 output_path: staging_path,
                 item_id: request.item_id.clone(),
                 prepared_context: Some(prepared),
+                stream_only: request.stream_only,
             },
             60_000,
             Some(lease.clone()),
@@ -885,6 +887,52 @@ impl Backend {
                 "not_found",
                 0,
             )));
+        }
+        if request.stream_only {
+            let returned = text(&result, "file_path").trim();
+            let Some(encoded) = returned.strip_prefix("mornye-stream://") else {
+                return Ok(DownloadOutcome::Retry(failure(
+                    &manifest.name,
+                    "provider did not return a stream source",
+                    "file_error",
+                    0,
+                )));
+            };
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|error| error.to_string())?;
+            let capture: Value =
+                serde_json::from_slice(&decoded).map_err(|error| error.to_string())?;
+            let stream_url = text(&capture, "url").trim();
+            if !(stream_url.starts_with("https://") || stream_url.starts_with("http://")) {
+                return Ok(DownloadOutcome::Retry(failure(
+                    &manifest.name,
+                    "provider returned an invalid stream URL",
+                    "file_error",
+                    0,
+                )));
+            }
+            let stream_headers = capture.get("headers").cloned().unwrap_or_else(|| json!({}));
+            if !stream_headers.is_object() {
+                return Ok(DownloadOutcome::Retry(failure(
+                    &manifest.name,
+                    "provider returned invalid stream headers",
+                    "file_error",
+                    0,
+                )));
+            }
+            return Ok(DownloadOutcome::Final(json!({
+                "success": true,
+                "stream_url": stream_url,
+                "stream_headers": stream_headers,
+                "bit_depth": result.get("bit_depth").cloned().unwrap_or(Value::Null),
+                "sample_rate": result.get("sample_rate").cloned().unwrap_or(Value::Null),
+                "duration_ms": request.duration_ms,
+                "title": request.track_name,
+                "artist": request.artist_name,
+                "album": request.album_name,
+                "provider": manifest.name,
+            })));
         }
         let returned = text(&result, "file_path").trim();
         let already_exists = result["already_exists"] == true || returned.starts_with("EXISTS:");

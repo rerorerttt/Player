@@ -348,7 +348,13 @@
                 const percent = BigInt(host.providerInteger(+value, false));
                 host.providerProgress(Number(percent < 0n ? 0n : percent > 100n ? 100n : percent));
             };
-            return apply(callback, extension, [args[0], args[1], args[2], progress, args[3]]);
+            const previousStreamOnly = globalThis.__mornyeStreamOnly;
+            globalThis.__mornyeStreamOnly = !!(args[3] && args[3].streamOnly === true);
+            try {
+                return apply(callback, extension, [args[0], args[1], args[2], progress, args[3]]);
+            } finally {
+                globalThis.__mornyeStreamOnly = previousStreamOnly;
+            }
         },
         invokePostProcess(method, args) {
             const result = {};

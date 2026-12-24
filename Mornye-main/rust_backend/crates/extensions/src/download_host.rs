@@ -1,5 +1,6 @@
 use crate::download::{self, DownloadOptions};
 use crate::runtime::{Control, ExtensionServices};
+use base64::Engine;
 use rquickjs::{Ctx, Function, Object, Value};
 use std::sync::Arc;
 
@@ -32,7 +33,6 @@ pub(crate) fn register<'js>(
                     check()?;
                     let network = network.as_ref().ok_or("network access unavailable")?;
                     network.validate_url(&url)?;
-                    let path = files.resolve(&path)?;
                     let options = options.as_object();
                     let value = |key: &str| -> Result<Value<'js>, String> {
                         options.map_or_else(
@@ -94,8 +94,18 @@ pub(crate) fn register<'js>(
                             ctx.catch();
                         }
                     };
-                    let headers =
+                    let headers: std::collections::BTreeMap<String, String> =
                         serde_json::from_str(&headers).map_err(|error| error.to_string())?;
+                    if value("mornyeStreamOnly")?.as_bool() == Some(true) {
+                        let capture = serde_json::json!({"url":url,"headers":headers});
+                        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode(capture.to_string());
+                        return Ok(serde_json::json!({
+                            "success": true,
+                            "path": format!("mornye-stream://{encoded}")
+                        }));
+                    }
+                    let path = files.resolve(&path)?;
                     Ok(
                         match download::download(
                             &files,

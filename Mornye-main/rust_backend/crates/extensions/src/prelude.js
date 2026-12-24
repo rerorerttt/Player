@@ -459,6 +459,9 @@
             if (arguments.length < 2) return {success: false, error: "URL and output path are required"};
             if (!host.networkEnabled) return {success: false, error: "network access unavailable"};
             const opts = binaryOptions(options);
+            if (globalThis.__mornyeStreamOnly === true && opts) {
+                opts.mornyeStreamOnly = true;
+            }
             const headers = Object.create(null);
             if (opts && isMap(opts.headers)) {
                 for (const key of Object.keys(opts.headers)) headers[goString(key)] = formatGo(opts.headers[key]);

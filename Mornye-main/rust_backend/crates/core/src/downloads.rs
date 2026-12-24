@@ -60,6 +60,7 @@ pub struct DownloadRequest {
     pub lyrics_mode: String,
     pub use_extensions: bool,
     pub use_fallback: bool,
+    pub stream_only: bool,
     /// Providers already tried before a platform finalizer rejected the audio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_retry_exclude: Option<std::collections::BTreeSet<String>>,
@@ -90,6 +91,7 @@ crate::json::lenient_deserialize!(DownloadRequest {
     "explicit" => explicit, "album_type" => album_type, "upc" => upc, "tidal_id" => tidal_id,
     "qobuz_id" => qobuz_id, "deezer_id" => deezer_id, "lyrics_mode" => lyrics_mode,
     "use_extensions" => use_extensions, "use_fallback" => use_fallback,
+    "stream_only" => stream_only,
     "duration_retry_exclude" => duration_retry_exclude,
     "requires_container_conversion" => requires_container_conversion,
     "allow_quality_variant" => allow_quality_variant, "quality_variant" => quality_variant,
