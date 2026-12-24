@@ -25,6 +25,11 @@ class StreamRelay {
     ],
     this.upstreamTimeout = const Duration(seconds: 15),
     this.steadyBytes = 64 << 10,
+    this.fileReconnectDelays = const [
+      Duration(milliseconds: 250),
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+    ],
   }) : _http = http ?? OpenHttp();
 
   final OpenHttp _http;
@@ -39,6 +44,10 @@ class StreamRelay {
   /// Audio bytes a live connection must deliver before a later drop counts
   /// as a new failure rather than the next attempt of the same one.
   final int steadyBytes;
+
+  /// Attempts to resume a file response when its upstream connection drops.
+  /// Only byte-range capable responses with a known content range are resumed.
+  final List<Duration> fileReconnectDelays;
 
   static const _maxHlsResources = 4096;
 
@@ -353,12 +362,31 @@ class StreamRelay {
     }
   }
 
-  /// Passes one request through to [url]: `Range` goes up, and the status,
-  /// length and range headers come back as the server sent them.
+  /// Parses a byte Content-Range whose total length is known.
+  static ({int start, int end, int total})? _contentRange(String? value) {
+    final match = RegExp(
+      r'^bytes\s+(\d+)-(\d+)/(\d+)$',
+      caseSensitive: false,
+    ).firstMatch(value?.trim() ?? '');
+    if (match == null) return null;
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    final total = int.tryParse(match.group(3)!);
+    if (start == null || end == null || total == null ||
+        start < 0 || end < start || total <= end) {
+      return null;
+    }
+    return (start: start, end: end, total: total);
+  }
+
+  /// Passes one request through to [url]. If a known, range-capable upstream
+  /// drops mid-response, the same engine connection is continued from the
+  /// last byte received instead of ending playback with a truncated file.
   Future<void> _pass(HttpRequest request, _Session session, Uri url) async {
     final out = request.response;
     final pipe = _attach(session);
     Socket? engine;
+    OpenHttpResponse? upstream;
     try {
       final headers = <String, String>{
         ...session.headers,
@@ -370,7 +398,6 @@ class StreamRelay {
         final value = request.headers.value(name);
         if (value != null) headers[name] = value;
       }
-      final OpenHttpResponse upstream;
       try {
         upstream = await _http.send(
           request.method,
@@ -378,6 +405,7 @@ class StreamRelay {
           headers: headers,
           allowedHosts: session.allowedHosts,
           timeout: upstreamTimeout,
+          idleTimeout: const Duration(seconds: 30),
         );
       } on OpenHttpException {
         out.statusCode = HttpStatus.badGateway;
@@ -385,6 +413,7 @@ class StreamRelay {
       }
       pipe.upstream = upstream;
       if (pipe.ended) return;
+
       out.statusCode = upstream.statusCode;
       out.headers.chunkedTransferEncoding = false;
       for (final name in const [
@@ -401,13 +430,81 @@ class StreamRelay {
       final length = upstream.contentLength;
       if (length != null) out.contentLength = length;
       if (request.method == 'HEAD') return;
+
       final target = engine = await _detach(out, pipe);
       if (target == null) return;
-      await for (final chunk in upstream.body) {
-        if (!await _send(target, pipe, chunk)) break;
+
+      final firstRange = _contentRange(upstream.headers['content-range']);
+      final rangeStart = firstRange?.start ?? 0;
+      final rangeEnd = firstRange?.end ?? (length == null ? -1 : length - 1);
+      final total = firstRange?.total ?? length;
+      final canResume = total != null &&
+          rangeEnd >= rangeStart &&
+          ((upstream.statusCode == HttpStatus.partialContent &&
+                  firstRange != null) ||
+              (upstream.statusCode == HttpStatus.ok &&
+                  (upstream.headers['accept-ranges']?.toLowerCase().contains('bytes') ??
+                      false)));
+      final expectedLength = length ??
+          (firstRange == null ? null : firstRange.end - firstRange.start + 1);
+      var delivered = 0;
+      var retries = 0;
+
+      while (!pipe.ended) {
+        try {
+          await for (final chunk in upstream!.body) {
+            if (!await _send(target, pipe, chunk)) break;
+            delivered += chunk.length;
+          }
+        } catch (_) {
+          // A short body is recoverable only when the server supports ranges.
+        }
+        if (pipe.ended ||
+            (expectedLength != null && delivered >= expectedLength) ||
+            !canResume ||
+            retries >= fileReconnectDelays.length) {
+          break;
+        }
+
+        final nextStart = rangeStart + delivered;
+        if (nextStart > rangeEnd) break;
+        await upstream!.close();
+        pipe.upstream = null;
+        await pipe.wait(fileReconnectDelays[retries++]);
+        if (pipe.ended) break;
+
+        try {
+          final resumed = await _http.send(
+            'GET',
+            url,
+            headers: {
+              ...headers,
+              HttpHeaders.rangeHeader: 'bytes=$nextStart-$rangeEnd',
+            },
+            allowedHosts: session.allowedHosts,
+            timeout: upstreamTimeout,
+            idleTimeout: const Duration(seconds: 30),
+          );
+          final resumedRange = _contentRange(
+            resumed.headers['content-range'],
+          );
+          if (resumed.statusCode != HttpStatus.partialContent ||
+              resumedRange == null ||
+              resumedRange.start != nextStart ||
+              resumedRange.end != rangeEnd ||
+              resumedRange.total != total) {
+            await resumed.close();
+            break;
+          }
+          upstream = resumed;
+          pipe.upstream = resumed;
+        } on OpenHttpException {
+          break;
+        }
       }
     } catch (_) {
-      // The upstream broke off; the engine sees a short body.
+      // The upstream broke off; the engine sees a short body if it cannot
+      // be resumed safely.
     } finally {
       session.pipes.remove(pipe);
       if (engine != null) {
@@ -418,7 +515,7 @@ class StreamRelay {
         } catch (_) {}
       }
       pipe.end();
-      await pipe.upstream?.close();
+      await upstream?.close();
     }
   }
 

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - player-0.001
+      - player-0.002
     paths:
       - "Mornye-main/**"
       - ".github/workflows/qobuz-stream-windows.yml"

@@ -291,10 +291,59 @@ class PlaybackController extends Notifier<PlaybackState> {
             : 'No local audio file is available to open. Download the track first.',
       );
     }
+    final internal = await _useInternalPlayer();
+    if (internal &&
+        startPath == null &&
+        isQobuzStreamTrack(tracks[safeStart])) {
+      // Start the selected Qobuz item before resolving the rest of a long
+      // catalog list. The queue is filled in the background after audio
+      // preparation has begun, so database/history lookups cannot delay
+      // the first sound.
+      final selected = playableFromQobuzTrack(tracks[safeStart]);
+      await ref.read(musicPlayerControllerProvider).playWithQueue(
+        selected,
+        (cancelled) async {
+          var active = true;
+          unawaited(cancelled.then((_) => active = false));
+          final neighbors = [
+            for (var index = 0; index < tracks.length; index++)
+              if (index != safeStart) tracks[index],
+          ];
+          final resolved = await resolveTrackFilePaths(neighbors);
+          if (!ref.mounted || !active) return null;
+          final items = <PlayableMedia>[];
+          var selectedIndex = -1;
+          var neighborIndex = 0;
+          for (var index = 0; index < tracks.length; index++) {
+            if (index != 0 && index % 512 == 0) {
+              await Future<void>.delayed(Duration.zero);
+              if (!ref.mounted || !active) return null;
+            }
+            final track = tracks[index];
+            if (index == safeStart) {
+              selectedIndex = items.length;
+              items.add(selected);
+              continue;
+            }
+            final path = resolved[neighborIndex++];
+            if (path != null && !isCueVirtualPath(path)) {
+              items.add(playableFromTrack(track, path));
+            } else if (isQobuzStreamTrack(track)) {
+              items.add(playableFromQobuzTrack(track));
+            }
+          }
+          return selectedIndex < 0
+              ? null
+              : (items: items, index: selectedIndex);
+        },
+      );
+      return;
+    }
+
     final resolvedPaths = [...await resolveTrackFilePaths(tracks)];
     if (startPath != null) resolvedPaths[safeStart] ??= startPath;
 
-    if (await _useInternalPlayer()) {
+    if (internal) {
       final queue = <PlayableMedia>[];
       int? initialIndex;
       for (var index = 0; index < tracks.length; index++) {

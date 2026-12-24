@@ -90,6 +90,10 @@ void main() {
         Duration(milliseconds: 20),
         Duration(milliseconds: 20),
       ],
+      fileReconnectDelays: const [
+        Duration(milliseconds: 10),
+        Duration(milliseconds: 10),
+      ],
     );
     client = HttpClient();
   });
@@ -366,6 +370,45 @@ void main() {
       expect(userAgent, 'Mornye-Qobuz-Stream/1');
       expect(range, 'bytes=10-19');
       expect(await take(response, 100), data.sublist(10, 20));
+    });
+
+    test('resumes a file stream after an upstream drops mid-response', () async {
+      final bytes = List.generate(100, (i) => i);
+      var resumedRequest = '';
+      final server = await raw((socket, request, index, gone) async {
+        if (index == 0) {
+          socket.add(
+            latin1.encode(
+              'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n'
+              'Accept-Ranges: bytes\r\nContent-Type: audio/flac\r\n\r\n',
+            ),
+          );
+          socket.add(bytes.sublist(0, 40));
+          await socket.flush();
+          await socket.close();
+          return;
+        }
+        resumedRequest = request;
+        socket.add(
+          latin1.encode(
+            'HTTP/1.1 206 Partial Content\r\nContent-Length: 60\r\n'
+            'Content-Range: bytes 40-99/100\r\n'
+            'Accept-Ranges: bytes\r\nContent-Type: audio/flac\r\n\r\n',
+          ),
+        );
+        socket.add(bytes.sublist(40));
+        await socket.flush();
+        await socket.close();
+      });
+      final url = await relay.openFile(
+        'qobuz:resume',
+        local(server.port, '/track.flac'),
+      );
+      final response = await fetch(url);
+      expect(response.statusCode, 200);
+      expect(response.headers.contentLength, 100);
+      expect(await take(response, 100), bytes);
+      expect(resumedRequest.toLowerCase(), contains('range: bytes=40-99\r\n'));
     });
 
     test('closes the upstream when the engine drops a range', () async {
